@@ -61,7 +61,9 @@ class PodSnapshot:
     phase: str | None = None
     """``status.phase``: Pending, Running, Succeeded, Failed or Unknown."""
     ready: bool = False
-    """``status.conditions[type=Ready]`` is True, which is what Helm's wait checks."""
+    """``status.conditions[type=Ready]`` is True and the pod is not being deleted."""
+    deleting: bool = False
+    """``metadata.deletionTimestamp`` is set."""
     node_name: str | None = None
     runtime_class_name: str | None = None
     ip: str | None = None
@@ -174,9 +176,11 @@ def _parse_pod(pod: dict[str, Any]) -> PodSnapshot:
         container_names=tuple(c["name"] for c in spec.get("containers") or []),
         container_statuses=container_statuses,
         phase=status.get("phase"),
-        ready=any(
+        ready=not metadata.get("deletionTimestamp")
+        and any(
             c.get("type") == "Ready" and c.get("status") == "True" for c in conditions
         ),
+        deleting=bool(metadata.get("deletionTimestamp")),
         node_name=spec.get("nodeName"),
         runtime_class_name=spec.get("runtimeClassName"),
         ip=status.get("podIP"),
