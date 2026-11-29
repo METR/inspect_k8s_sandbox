@@ -72,8 +72,8 @@ func redirected(t *testing.T) bool {
 	return true
 }
 
-// capturing is namespaced once capture has run there: it returns a forwarder for the sandbox, and where the test takes its streams, as the node.
-func capturing(t *testing.T) (f *forwarder, node *vsockListener) {
+// capturing is namespaced once capture has run there: it returns a forwarder for the sandbox, and where the test takes its streams, as the node. A test writes the forwarder's fields in setup alone: once it serves, its streams read them.
+func capturing(t *testing.T, setup ...func(*forwarder)) (f *forwarder, node *vsockListener) {
 	t.Helper()
 	if !namespaced(t) {
 		return nil, nil
@@ -91,6 +91,9 @@ func capturing(t *testing.T) (f *forwarder, node *vsockListener) {
 	}
 	t.Cleanup(func() { l.Close(); lookups.Close() })
 	f.wait = budget // a stalled runner must not end a wait for a place: set before the streams that read it
+	for _, set := range setup {
+		set(f)
+	}
 	go f.serve(l)
 	go f.names.serve(lookups)
 	// As the chart's init container runs it, once the forwarder listens.
@@ -218,22 +221,25 @@ func TestCapturedConnectionTheProxyRefusesIsReset(t *testing.T) {
 }
 
 func TestRefusedConnectionEndsItsProxyConnectionAndGivesItsPlaceBack(t *testing.T) {
-	f, _ := capturing(t)
+	var accepted chan net.Conn
+	f, _ := capturing(t, func(f *forwarder) {
+		if f.stay <= 0 {
+			t.Fatalf("the forwarder stays %v for its worker's end: want time for the worker to end the proxy's connection", f.stay)
+		}
+		f.stay = 2 * budget // a stalled runner does not end it, and it outlasts the next connection's wait
+		var target string
+		target, accepted = proxy(t)
+		passed := make(chan struct{})
+		close(passed) // nothing lags: the worker sees at once what the forwarder closes
+		lagging(t, f, newWorker(firecracker(t, map[uint32]string{keyPort: string(f.key[:])}), target, 0), passed)
+	})
 	if f == nil {
 		return
 	}
-	if f.stay <= 0 {
-		t.Fatalf("the forwarder stays %v for its worker's end: want time for the worker to end the proxy's connection", f.stay)
-	}
-	f.stay = 2 * budget // a stalled runner does not end it, and it outlasts the next connection's wait
 	// One place left, so that the next connection needs this one's.
 	for range maxStreams - 1 {
 		f.slots <- struct{}{}
 	}
-	target, accepted := proxy(t)
-	passed := make(chan struct{})
-	close(passed) // nothing lags: the worker sees at once what the forwarder closes
-	lagging(t, f, newWorker(firecracker(t, map[uint32]string{keyPort: string(f.key[:])}), target, 0), passed)
 	c, err := net.DialTimeout("tcp", "203.0.113.9:443", budget)
 	if err != nil {
 		t.Fatal(err)
@@ -260,11 +266,12 @@ func TestRefusedConnectionEndsItsProxyConnectionAndGivesItsPlaceBack(t *testing.
 }
 
 func TestRefusedConnectionWhoseWorkerSendsNoEndGivesItsPlaceBackAfterItsStay(t *testing.T) {
-	f, node := capturing(t)
+	f, node := capturing(t, func(f *forwarder) {
+		f.stay, f.answer = time.Millisecond, 2*budget // only the stay gives the place back inside the budget
+	})
 	if f == nil {
 		return
 	}
-	f.stay, f.answer = time.Millisecond, 2*budget // only the stay gives the place back inside the budget
 	// One place left, so that the next connection needs this one's.
 	for range maxStreams - 1 {
 		f.slots <- struct{}{}
