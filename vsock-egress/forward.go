@@ -29,12 +29,13 @@ type forwarder struct {
 	slots   chan struct{} // one for each connection it carries
 	queue   chan struct{} // one for each connection it carries or holds back
 	wait    time.Duration // how long a connection is held back for a place
+	stay    time.Duration // how long a stream that failed stays for its worker's end
 	connect func(cid, port uint32) (*os.File, error)
 }
 
 func newForwarder(host, port uint32) *forwarder {
 	return &forwarder{host: host, port: port, names: newNames(""), slots: make(chan struct{}, maxStreams),
-		queue: make(chan struct{}, maxStreams+maxWaiting), wait: handshakeWait, connect: vsockDial}
+		queue: make(chan struct{}, maxStreams+maxWaiting), wait: handshakeWait, stay: time.Second, connect: vsockDial}
 }
 
 func forward(args []string) error {
@@ -264,6 +265,10 @@ func (f *forwarder) stream(c *net.TCPConn) {
 	if err != nil {
 		c.SetLinger(0)
 		c.Close()
+		// End the stream and stay for the worker's end: Envoy frees a refused connection only at its client's clean end.
+		up.SetDeadline(time.Now().Add(f.stay))
+		up.Write([]byte{0, 0, 0, 0})
+		fromFrames(io.Discard, up, nil)
 		up.Close()
 		return
 	}
