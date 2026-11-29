@@ -72,8 +72,8 @@ func redirected(t *testing.T) bool {
 	return true
 }
 
-// capturing is namespaced once capture has run there: it returns a forwarder for the sandbox, and where the test takes its streams, as the node.
-func capturing(t *testing.T) (f *forwarder, node *vsockListener) {
+// capturing is namespaced once capture has run there: it returns a forwarder for the sandbox, and where the test takes its streams, as the node. A test writes the forwarder's fields in setup alone: once it serves, its streams read them.
+func capturing(t *testing.T, setup ...func(*forwarder)) (f *forwarder, node *vsockListener) {
 	t.Helper()
 	if !namespaced(t) {
 		return nil, nil
@@ -90,6 +90,10 @@ func capturing(t *testing.T) (f *forwarder, node *vsockListener) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close(); lookups.Close() })
+	f.wait = budget // a stalled runner must not end a wait for a place: set before the streams that read it
+	for _, set := range setup {
+		set(f)
+	}
 	go f.serve(l)
 	go f.names.serve(lookups)
 	// As the chart's init container runs it, once the forwarder listens.
@@ -214,6 +218,70 @@ func TestCapturedConnectionTheProxyRefusesIsReset(t *testing.T) {
 	if read != 0 || !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("the refused connection gave %d bytes and ended with %v: want a reset, and none of the proxy's answer", read, err)
 	}
+}
+
+func TestRefusedConnectionEndsItsProxyConnectionAndGivesItsPlaceBack(t *testing.T) {
+	var accepted chan net.Conn
+	f, _ := capturing(t, func(f *forwarder) {
+		if f.stay <= 0 {
+			t.Fatalf("the forwarder stays %v for its worker's end: want time for the worker to end the proxy's connection", f.stay)
+		}
+		f.stay = 2 * budget // a stalled runner does not end it, and it outlasts the next connection's wait
+		var target string
+		target, accepted = proxy(t)
+		passed := make(chan struct{})
+		close(passed) // nothing lags: the worker sees at once what the forwarder closes
+		lagging(t, f, newWorker(firecracker(t, map[uint32]string{keyPort: string(f.key[:])}), target, 0), passed)
+	})
+	if f == nil {
+		return
+	}
+	// One place left, so that the next connection needs this one's.
+	for range maxStreams - 1 {
+		f.slots <- struct{}{}
+	}
+	c, err := net.DialTimeout("tcp", "203.0.113.9:443", budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := within(t, accepted, "connection to the proxy")
+	refused.SetDeadline(time.Now().Add(budget))
+	refused.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+	if _, err := io.Copy(io.Discard, refused); err != nil {
+		t.Fatalf("the connection the proxy refused ended with %v: want its client to end it", err)
+	}
+	if read, err := reset(c, nil); read != 0 || !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the refused client read %d bytes and ended with %v: want a reset before the forwarder stays", read, err)
+	}
+	// More than the buffers on the way hold: a reset behind the end fails a write.
+	for sent := 0; sent < 16<<20; sent += maxFrame {
+		if _, err := refused.Write(make([]byte, maxFrame)); err != nil {
+			t.Fatalf("after its client's end the proxy wrote %d bytes, then %v: want no reset before the proxy closes", sent, err)
+		}
+	}
+	refused.Close()
+	// A stream that stayed out its time would keep the next connection from its place.
+	go reset(net.DialTimeout("tcp", "203.0.113.9:443", budget))
+	within(t, accepted, "connection to the proxy for the next client")
+}
+
+func TestRefusedConnectionWhoseWorkerSendsNoEndGivesItsPlaceBackAfterItsStay(t *testing.T) {
+	f, node := capturing(t, func(f *forwarder) {
+		f.stay, f.answer = time.Millisecond, 2*budget // only the stay gives the place back inside the budget
+	})
+	if f == nil {
+		return
+	}
+	// One place left, so that the next connection needs this one's.
+	for range maxStreams - 1 {
+		f.slots <- struct{}{}
+	}
+	requests := asked(t, f, node, "HTTP/1.1 403 Forbidden\r\n\r\n") // the node sends no end frame after it
+	go reset(net.DialTimeout("tcp", "203.0.113.9:443", budget))
+	within(t, requests, "stream to the proxy")
+	requests = asked(t, f, node)
+	go reset(net.DialTimeout("tcp", "203.0.113.9:443", budget))
+	within(t, requests, "stream to the proxy for the next client")
 }
 
 func TestCapturedSandboxSendsNothingButTCPAndLookups(t *testing.T) {
