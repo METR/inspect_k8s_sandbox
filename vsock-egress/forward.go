@@ -265,7 +265,7 @@ func (f *forwarder) stream(c *net.TCPConn) {
 	if err != nil {
 		c.SetLinger(0)
 		c.Close()
-		// End the stream and stay for the worker's end: Envoy frees a refused connection only at its client's clean end.
+		// End the stream and stay for the worker's end: Envoy frees a refused connection at its client's end, not at a reset.
 		up.SetDeadline(time.Now().Add(f.stay))
 		up.Write([]byte{0, 0, 0, 0})
 		fromFrames(io.Discard, up, nil)

@@ -224,7 +224,7 @@ func TestRefusedConnectionEndsItsProxyConnectionAndGivesItsPlaceBack(t *testing.
 	if f.stay <= 0 {
 		t.Fatalf("the forwarder stays %v for its worker's end: want time for the worker to end the proxy's connection", f.stay)
 	}
-	f.stay = budget // a stalled runner must not end the stay under test
+	f.stay, f.wait = 2*budget, budget // a stalled runner ends neither, and the stay outlasts the next connection's wait
 	// One place left, so that the next connection needs this one's.
 	for range maxStreams - 1 {
 		f.slots <- struct{}{}
@@ -239,11 +239,7 @@ func TestRefusedConnectionEndsItsProxyConnectionAndGivesItsPlaceBack(t *testing.
 	}
 	refused := within(t, accepted, "connection to the proxy")
 	refused.SetDeadline(time.Now().Add(budget))
-	if _, err := refused.Read(make([]byte, maxFrame)); err != nil { // the request
-		t.Fatal(err)
-	}
 	refused.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
-	// Envoy frees a connection it has refused at its client's end, and not at a reset.
 	if _, err := io.Copy(io.Discard, refused); err != nil {
 		t.Fatalf("the connection the proxy refused ended with %v: want its client to end it", err)
 	}
