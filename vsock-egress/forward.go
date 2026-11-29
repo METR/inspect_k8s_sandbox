@@ -29,13 +29,14 @@ type forwarder struct {
 	slots   chan struct{} // one for each connection it carries
 	queue   chan struct{} // one for each connection it carries or holds back
 	wait    time.Duration // how long a connection is held back for a place
+	answer  time.Duration // how long the proxy has to answer for a captured connection
 	stay    time.Duration // how long a stream that failed stays for its worker's end
 	connect func(cid, port uint32) (*os.File, error)
 }
 
 func newForwarder(host, port uint32) *forwarder {
 	return &forwarder{host: host, port: port, names: newNames(""), slots: make(chan struct{}, maxStreams),
-		queue: make(chan struct{}, maxStreams+maxWaiting), wait: handshakeWait, stay: time.Second, connect: vsockDial}
+		queue: make(chan struct{}, maxStreams+maxWaiting), wait: handshakeWait, answer: handshakeWait, stay: time.Second, connect: vsockDial}
 }
 
 func forward(args []string) error {
@@ -260,7 +261,7 @@ func (f *forwarder) stream(c *net.TCPConn) {
 	if err != nil {
 		log.Print(err)
 	} else if captured != "" {
-		err = tunnel(up, c, captured) // the proxy's own record says what it refused: a line here for each would be the sandbox's to write at will
+		err = tunnel(up, c, captured, f.answer) // the proxy's own record says what it refused: a line here for each would be the sandbox's to write at will
 	}
 	if err != nil {
 		c.SetLinger(0)
@@ -276,9 +277,9 @@ func (f *forwarder) stream(c *net.TCPConn) {
 }
 
 // tunnel asks the proxy at the far end of up for target, and gives c what follows the proxy's answer.
-func tunnel(up *os.File, c *net.TCPConn, target string) error {
+func tunnel(up *os.File, c *net.TCPConn, target string, wait time.Duration) error {
 	request := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
-	up.SetDeadline(time.Now().Add(handshakeWait))
+	up.SetDeadline(time.Now().Add(wait))
 	if _, err := up.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(request))), request...)); err != nil {
 		return err
 	}
