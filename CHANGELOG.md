@@ -61,7 +61,8 @@
   `no_proxy` for a server on the sandbox's own loopback, and the new
   `egressForwarderImage` value. Each node must run `vsock-egress launch` and hold two
   seccomp profiles, which `vsock-egress install` writes (see `vsock-egress/README.md`):
-  on a node with no launcher such a pod does not start. The forwarder's container is named
+  on a node with no launcher such a pod does not start. `vsock-egress alive` is a
+  readiness probe for the launcher's container. The forwarder's container is named
   `egress-forwarder-with-a-name-too-long-for-any-service-to-share`.
 - With `egressForwarderImage` set, services whose pods are AWS Nitro Sandboxes with no
   network device reach each other over TCP: each pod resolves the names of the services
