@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -420,6 +421,65 @@ func TestLaunchNeedsAPIDNamespaceOfItsOwn(t *testing.T) {
 	err := launch([]string{"-cni", filepath.Join(t.TempDir(), "none")})
 	if err == nil || !strings.Contains(err.Error(), "PID namespace") {
 		t.Fatalf("got %v: among the node's processes, ending a worker would end its VM", err)
+	}
+}
+
+func TestLauncherAnswersAliveOnlyOnceAPassHasEnded(t *testing.T) {
+	l := fakeNode(t)
+	addr := fmt.Sprintf("@%s-%d", t.Name(), os.Getpid())
+	record := filepath.Join(l.cni, "held")
+	var ended chan error
+	release := func() {}
+	t.Cleanup(func() {
+		release()
+		os.RemoveAll(l.cni) // its next pass fails, and it ends
+		if ended == nil {
+			return
+		}
+		select {
+		case <-ended:
+		case <-time.After(budget):
+			t.Error("the launcher did not end")
+		}
+	})
+	for _, pass := range []string{"its first pass", "a later pass"} {
+		// A record that is a pipe: the launcher's pass stops at reading it until the pipe's other end closes.
+		if err := syscall.Mkfifo(record, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var end *os.File
+		var err error
+		if pass == "its first pass" {
+			end, err = os.OpenFile(record, os.O_RDWR, 0) // held before the launcher starts
+			ended = make(chan error, 1)
+			go func() { ended <- l.run(addr) }()
+		} else {
+			for deadline := time.Now().Add(budget); ; time.Sleep(time.Millisecond) {
+				end, err = os.OpenFile(record, os.O_WRONLY|syscall.O_NONBLOCK, 0) // refused until the launcher reads it
+				if !errors.Is(err, syscall.ENXIO) || time.Now().After(deadline) {
+					break
+				}
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		release = func() {
+			os.Remove(record) // the pass after must not meet it
+			end.Close()
+			release = func() {}
+		}
+		err = ask(addr, 100*time.Millisecond)
+		for deadline := time.Now().Add(budget); errors.Is(err, syscall.ECONNREFUSED) && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			err = ask(addr, 100*time.Millisecond) // it does not listen yet
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("a launcher held in %s answered its probe with %v: its node would open to sandboxes it does not serve", pass, err)
+		}
+		release()
+		if err := ask(addr, budget); err != nil {
+			t.Fatalf("a launcher past %s did not answer its probe: %v", pass, err)
+		}
 	}
 }
 
