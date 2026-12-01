@@ -292,6 +292,70 @@ func TestWorkerThatEndsAfterEachStartIsAFaultOnceItLasts(t *testing.T) {
 	})
 }
 
+// A worker the kernel ends, as it does for memory, writes nothing itself.
+func TestLauncherSaysHowAWorkerEndedThatItDidNotEnd(t *testing.T) {
+	alone(t)
+	out := capture(t)
+	l := fakeNode(t)
+	l.reap, l.retry, l.netns = budget, 0, podNetns(t)
+	record := addSandbox(t, l, id("a"), "eth0", map[string]string{proxyAnnotation: "proxy.ns.svc.cluster.local:9"}, vmUID+6)
+	t.Cleanup(func() {
+		for _, w := range l.workers {
+			w.end(budget)
+		}
+	})
+	pass := func() {
+		t.Helper()
+		if err := l.pass(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	w := l.workers[id("a")]
+	if w == nil {
+		t.Fatal("no worker for a sandbox that names a proxy")
+	}
+	if err := syscall.Kill(w.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	ended(t, w)
+	t.Setenv(brokenReaper, "fails") // the launcher goes on holding the worker, and finds it ended on each pass
+	pass()
+	pass()
+	t.Setenv(brokenReaper, "")
+	pass() // starts the next
+	if got := out.String(); strings.Count(got, "ns/pod-aaaa: worker_ended: signal: killed") != 1 {
+		t.Fatalf("of a worker a signal ended the launcher wrote %q: want how it ended, once", got)
+	}
+	os.Remove(record)               // the sandbox is deleted, and the launcher ends its worker
+	t.Setenv(brokenReaper, "fails") // on its second pass: the first reaper ends having done nothing
+	pass()
+	next := l.workers[id("a")]
+	syscall.Kill(next.cmd.Process.Pid, syscall.SIGKILL) // as a reaper slow to end would have, by the next pass
+	ended(t, next)
+	t.Setenv(brokenReaper, "")
+	pass()
+	if got := out.String(); len(l.workers) != 0 || strings.Count(got, "worker_ended") != 1 {
+		t.Fatalf("%d workers left, and the launcher wrote %q: a worker it had begun to end is not one that ended by itself", len(l.workers), got)
+	}
+	record = addSandbox(t, l, id("a"), "eth0", map[string]string{proxyAnnotation: "proxy.ns.svc.cluster.local:9"}, vmUID+6)
+	pass()
+	os.Remove(record)
+	l.reap = 0
+	pass() // out of time, it starts no reaper for the worker of a sandbox that has gone
+	last := l.workers[id("a")]
+	if last == nil || last.exited() {
+		t.Fatal("a pass out of time ended a worker")
+	}
+	syscall.Kill(last.cmd.Process.Pid, syscall.SIGKILL)
+	ended(t, last)
+	pass() // out of time again, it finds the worker ended
+	pass()
+	if got := out.String(); strings.Count(got, "worker_ended") != 2 {
+		t.Fatalf("of a worker that ended when no pass had had time to start its reaper, the launcher wrote %q: want that it ended, once", got)
+	}
+}
+
 func TestWorkerThatCannotBeEndedIsAFaultOnceItLasts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out := capture(t)
