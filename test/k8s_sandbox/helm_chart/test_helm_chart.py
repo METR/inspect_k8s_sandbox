@@ -695,6 +695,8 @@ def test_a_pod_group_holds_every_pod_of_the_release(chart_dir: Path) -> None:
         chart_dir,
         set_str="services.nginx.image=nginx,podGroup.additionalPods=1,"
         "labels.kueue\\.x-k8s\\.io/queue-name=q",
+        # Kueue reads it before the chart's label.
+        set_string="services.nginx.podAnnotations.kueue\\.x-k8s\\.io/pod-group-name=nginx",
     )
 
     pods = [
@@ -705,6 +707,10 @@ def test_a_pod_group_holds_every_pod_of_the_release(chart_dir: Path) -> None:
     for pod in pods:
         # A pod left out or miscounted, and Kueue never admits the group.
         assert pod["labels"]["kueue.x-k8s.io/pod-group-name"] == "agent-env-my-release"
+        assert (
+            pod["annotations"]["kueue.x-k8s.io/pod-group-name"]
+            == "agent-env-my-release"
+        )
         assert pod["annotations"]["kueue.x-k8s.io/pod-group-total-count"] == "3"
         # Without these Kueue's StatefulSet integration admits each StatefulSet alone.
         assert pod["labels"]["kueue.x-k8s.io/managed"] == "true"
