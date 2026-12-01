@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `podGroup`: Kueue admits the release as one pod group named after it, reserving
+  quota for all of its pods or for none. `podGroup.additionalPods` counts the pods
+  `additionalResources` add.
 - Needs Inspect 0.3.275 or later, and anyio 4.16.0 or later.
 - Fix `write_file()` and `read_file()` over Kubernetes exec hanging when the exec
   stalls: they are retried after 60 seconds without progress, or once 1 MiB of an
