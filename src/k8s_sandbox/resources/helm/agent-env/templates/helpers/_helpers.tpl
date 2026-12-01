@@ -118,6 +118,8 @@ true
 {{/* The labels that put a pod in the release's Kueue pod group; nothing where podGroup is unset. */}}
 {{- define "agentEnv.podGroupLabels" -}}
 {{- if .Values.podGroup }}
+{{- /* A suspending parent skips Kueue's check for a queue, and its default queue: a group with none would be gated for good. */}}
+{{- if not (get (default (dict) .Values.labels) "kueue.x-k8s.io/queue-name") }}{{ fail "podGroup needs labels to name the Kueue queue as kueue.x-k8s.io/queue-name: Kueue admits no group that names none, and its pods would wait for good" }}{{ end }}
 kueue.x-k8s.io/pod-group-name: {{ include "agentEnv.fullname" . | quote }}
 kueue.x-k8s.io/managed: "true"
 {{- end }}

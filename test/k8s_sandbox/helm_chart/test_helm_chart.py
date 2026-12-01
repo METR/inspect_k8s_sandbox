@@ -692,7 +692,9 @@ def test_priority_class_name_is_not_per_service(chart_dir: Path) -> None:
 
 def test_a_pod_group_holds_every_pod_of_the_release(chart_dir: Path) -> None:
     documents = _run_helm_template(
-        chart_dir, set_str="services.nginx.image=nginx,podGroup.additionalPods=1"
+        chart_dir,
+        set_str="services.nginx.image=nginx,podGroup.additionalPods=1,"
+        "labels.kueue\\.x-k8s\\.io/queue-name=q",
     )
 
     pods = [
@@ -711,6 +713,14 @@ def test_a_pod_group_holds_every_pod_of_the_release(chart_dir: Path) -> None:
         )
         # A group not marked as serving gives a finished pod's quota to another release.
         assert pod["annotations"]["kueue.x-k8s.io/pod-group-serving"] == "true"
+
+
+def test_a_pod_group_names_its_queue(chart_dir: Path) -> None:
+    # Kueue gates a group that names no queue for good: Helm would wait out its timeout.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(chart_dir, set_str="podGroup.additionalPods=0")
+
+    assert "kueue.x-k8s.io/queue-name" in exc_info.value.stderr
 
 
 @pytest.mark.parametrize(
