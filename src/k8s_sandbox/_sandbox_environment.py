@@ -334,6 +334,18 @@ class K8sSandboxEnvironment(SandboxEnvironment):
                     result = await self._pod.exec(
                         cmd, input, cwd, env or {}, user, timeout
                     )
+            if (
+                attempt.retry_state.attempt_number > 1
+                and self._pod.info.restarted_container_behavior == "raise"
+            ):
+                # Sent again, it may have run in a container that replaced the one the
+                # sample had, which Kubernetes can show only now. Retried by itself: a
+                # failed read of the pod must not send the command a third time.
+                async for check in self._retry(
+                    op, message="restart check failed: checking again"
+                ):
+                    with check:
+                        await self._pod.check_for_pod_restart()
             log_trace(f"Completed: {op}.", **(log_kwargs | {"result": result}))
             return result
 

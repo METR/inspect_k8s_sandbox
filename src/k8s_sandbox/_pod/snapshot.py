@@ -37,6 +37,8 @@ class ContainerStatus:
     restart_count: int
     last_terminated_reason: str | None
     """Why its last instance stopped: the one stopped now, else the previous one."""
+    last_exit_code: int | None
+    """That instance's exit code."""
     running: bool
     """False while the container is stopped or waiting to start."""
 
@@ -67,6 +69,8 @@ class PodSnapshot:
     annotations: dict[str, str] = field(default_factory=dict)
     shares_pids: bool = False
     """``spec.shareProcessNamespace`` or ``spec.hostPID``."""
+    node_name: str | None = None
+    runtime_class_name: str | None = None
 
     def status_for(self, container_name: str) -> ContainerStatus | None:
         if self.container_statuses is None:
@@ -180,6 +184,8 @@ def _parse_pod(pod: dict[str, Any]) -> PodSnapshot:
         ip=status.get("podIP"),
         annotations=metadata.get("annotations") or {},
         shares_pids=bool(spec.get("shareProcessNamespace") or spec.get("hostPID")),
+        node_name=spec.get("nodeName"),
+        runtime_class_name=spec.get("runtimeClassName"),
     )
 
 
@@ -192,5 +198,6 @@ def _parse_container_status(cs: dict[str, Any]) -> ContainerStatus:
         name=cs["name"],
         restart_count=cs.get("restartCount", 0),
         last_terminated_reason=terminated.get("reason"),
+        last_exit_code=terminated.get("exitCode"),
         running="terminated" not in state and "waiting" not in state,
     )

@@ -348,7 +348,7 @@ class ExecuteOperation(PodOperation):
                 except GetReturncodeError as e:
                     if deadline is None:
                         raise ExecResultUnknownError(
-                            "The exec ended without the command's exit code",
+                            f"The exec ended without the command's exit code: {e}",
                             pod=self._pod.name,
                         ) from e
                     returncode = self._marked_returncode(stdout, stderr)

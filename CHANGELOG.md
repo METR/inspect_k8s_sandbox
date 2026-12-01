@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fix `exec()`, `read_file()` and `write_file()` failing with `KeyError: 'details'` when
+  the cluster could not run the command, as when containerd times out starting an exec
+  (`failed to load task: context deadline exceeded`). The operation is retried instead.
+- `ContainerRestartedError` reports the container's last exit code, the pod's node and
+  its runtime class (`exit_code`, `node`, `runtime_class`), where Kubernetes gives them.
+  One raised for a container that stopped under an operation reads no pod: it reports
+  the node and runtime class the pod had when the sandbox started, and no exit code.
+- With `restarted_container_behavior="raise"`, an `exec()` that was sent again checks
+  for a restart once more before it returns its result, and raises the restart instead:
+  Kubernetes can show a restart only after the check that precedes the resend.
+- The `ExecResultUnknownError` of an exec that ended without the command's exit code
+  quotes the status the API server sent.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,
   such as an egress proxy, no longer gets the release's egress grants (`allowDomains`,
   `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's

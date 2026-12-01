@@ -1,6 +1,7 @@
 import asyncio
 import collections.abc
 import contextlib
+import dataclasses
 import json
 import socket
 import sys
@@ -16,6 +17,7 @@ import urllib3
 import websocket
 from inspect_ai.util import ExecResult, OutputLimitExceededError
 from kubernetes.client.exceptions import ApiException
+from kubernetes.stream.ws_client import ERROR_CHANNEL  # type: ignore[import-untyped]
 from tenacity import wait_none
 
 from k8s_sandbox import _helm, _sandbox_environment
@@ -34,6 +36,9 @@ from k8s_sandbox._sandbox_environment import (
     K8sError,
     K8sSandboxEnvironment,
 )
+from test.k8s_sandbox.pod.test_check_for_pod_restart import _k8s_pod
+from test.k8s_sandbox.pod.test_execute import _FakeWSClient
+from test.k8s_sandbox.pod.test_get_returncode import REFUSED_EXEC_STATUS
 
 
 @pytest.fixture(autouse=True)
@@ -253,6 +258,70 @@ class TestExecRetryExhausted:
             await sandbox.exec(["echo", "hello"])
 
         assert mock_exec.call_count == 5
+
+
+class TestExecRestartCheckAfterResend:
+    """In "raise" mode a command sent again is not answered from a new container."""
+
+    async def test_a_result_from_a_restarted_container_is_not_returned(self) -> None:
+        """Kubernetes may show a restart only after the resend's own check."""
+        sandbox, mock_pod = _make_sandbox()
+        mock_pod.exec.side_effect = [ConnectionError("cut"), _success_result()]
+        mock_pod.check_for_pod_restart.side_effect = pod_error.ContainerRestartedError(
+            pod_name="test-pod",
+            container_name="default",
+            restart_count=1,
+            last_reason="Error",
+        )
+
+        with pytest.raises(K8sError) as error:
+            await sandbox.exec(["echo", "hello"])
+
+        assert isinstance(error.value.__cause__, pod_error.ContainerRestartedError)
+        assert mock_pod.exec.call_count == 2
+
+    async def test_a_failed_pod_read_does_not_send_the_command_a_third_time(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        sandbox, mock_pod = _make_sandbox()
+        mock_pod.exec.side_effect = [ConnectionError("cut"), _success_result()]
+        mock_pod.check_for_pod_restart.side_effect = [
+            ApiException(status=503, reason="Unavailable"),
+            None,
+        ]
+
+        with caplog.at_level("WARNING"):
+            result = await sandbox.exec(["echo", "hello"])
+
+        assert result.stdout == "ok"
+        assert mock_pod.exec.call_count == 2
+        assert caplog.text.count("sending it again") == 1
+        assert caplog.text.count("checking again") == 1
+
+    @pytest.mark.parametrize(
+        ("behavior", "outcomes"),
+        [
+            # Every exec would read its pod twice.
+            pytest.param("raise", [_success_result()], id="sent-once"),
+            # "warn" mode adopts a restarted container at the next operation.
+            pytest.param(
+                "warn", [ConnectionError("cut"), _success_result()], id="warn-mode"
+            ),
+        ],
+    )
+    async def test_no_other_exec_reads_its_pod_again(
+        self, behavior: str, outcomes: list[object]
+    ) -> None:
+        sandbox, mock_pod = _make_sandbox()
+        mock_pod.info = dataclasses.replace(
+            mock_pod.info,
+            restarted_container_behavior=behavior,
+        )
+        mock_pod.exec.side_effect = outcomes
+
+        await sandbox.exec(["echo", "hello"])
+
+        mock_pod.check_for_pod_restart.assert_not_awaited()
 
 
 # -- read_file retry tests --
@@ -500,6 +569,61 @@ async def test_a_file_operation_checks_for_a_restart_before_each_further_attempt
 
     assert isinstance(raised.value.__cause__, pod_error.ContainerRestartedError)
     assert sum(b"/exec?" in request for request in asked) == 1
+
+
+class _RefusedExec(_FakeWSClient):
+    """An exec containerd refused: the API server sends its status and no more."""
+
+    def __init__(self) -> None:
+        super().__init__([(ERROR_CHANNEL, REFUSED_EXEC_STATUS)])
+
+    def write_stdin(self, data: str | bytes) -> None:
+        """Taken and dropped: nothing runs to read it."""
+
+
+@pytest.mark.parametrize(
+    ("operation", "args", "user", "sent"),
+    [
+        ("exec", (["true"],), None, 5),
+        ("read_file", ("/tmp/f",), None, 5),
+        ("write_file", ("/tmp/f", "x"), None, 5),
+        # Its user probe is refused too, and the exec goes on without the answer.
+        ("exec", (["true"],), "agent", 10),
+        # A file operation needs its probe's answer: the probe is what is sent again.
+        ("read_file", ("/tmp/f",), "agent", 5),
+    ],
+    ids=["exec", "read_file", "write_file", "exec-as-user", "read_file-as-user"],
+)
+async def test_an_operation_the_container_runtime_refused_is_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    args: tuple[object, ...],
+    user: str | None,
+    sent: int,
+) -> None:
+    """Regression: its status has no `details`, which failed the sample at once."""
+    started: list[object] = []
+
+    def refused(
+        self: object, send_keepalive: bool = True, **kwargs: object
+    ) -> collections.abc.Iterator[_RefusedExec]:
+        started.append(kwargs["command"])
+        yield _RefusedExec()
+
+    monkeypatch.setattr(op.PodOperation, "create_websocket_client_for_exec", refused)
+    sandbox, _ = _make_sandbox()
+    sandbox._pod = pod.Pod("p", "ns", None, "default", "u", 0, "raise")
+
+    with mock.patch("k8s_sandbox._pod.op.k8s_client", autospec=True) as client:
+        client.return_value.read_namespaced_pod.return_value = _k8s_pod(
+            uid="u", container_name="default", restart_count=0
+        )
+        with pytest.raises(K8sError) as raised:
+            await asyncio.wait_for(getattr(sandbox, operation)(*args, user=user), 30)
+
+    # The error says what the API server said, and so does each resend's warning.
+    assert "failed to load task" in str(raised.value.__cause__)
+    assert len(started) == sent
 
 
 @pytest.mark.parametrize(
