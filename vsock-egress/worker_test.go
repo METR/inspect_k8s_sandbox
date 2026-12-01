@@ -567,6 +567,7 @@ func TestSiblingWhoseNameAnswersThatItHasNoAddressIsNotReachedWhereItWas(t *test
 // working starts the real work for a pod whose guest shows key, and returns its vsock socket and what the guest takes of each connection handed into it.
 func working(t *testing.T, key []byte, flags ...string) (vsock string, took <-chan string) {
 	t.Helper()
+	asTheImage(t) // the worker confines itself: with cgo, a thread the C library starts after that ends it
 	if os.Geteuid() == 0 {
 		t.Skip("a worker does not run as root")
 	}
