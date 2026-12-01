@@ -414,6 +414,8 @@ class Release:
                 pod.restart_count_for(default_container_name),
                 self.restarted_container_behavior,
                 execd=execd,
+                node_name=pod.node_name,
+                runtime_class_name=pod.runtime_class_name,
             )
         return sandboxes
 
