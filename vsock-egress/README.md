@@ -80,7 +80,10 @@ Each node needs these three. `vsock-egress install <the kubelet's seccomp direct
 - `vsock-egress launch` as process 1 of a container of its own, as root with the capabilities `SYS_ADMIN`, `SETUID` and
   `SETGID` and no other, under the launcher's profile, with the node's `/var/lib/nitro-sandbox/firecracker` and
   `/run/netns` mounted with `HostToContainer` propagation and `/var/lib/cni/results` read-only. Keep its pod off the
-  host network, or a sandbox deleted before the launcher started can raise `no_worker`. Every sandbox's worker runs in
+  host network, or a sandbox deleted before the launcher started can raise `no_worker`. Give the container a readiness
+  probe that runs `vsock-egress alive`, with a timeout over the five seconds it waits: the launcher answers it after
+  each pass over the node's sandboxes, so one that has not ended its first pass, or makes no more, is not ready.
+  Every sandbox's worker runs in
   that container's cgroup. Measured there: an idle worker holds 4 MiB, a sandbox that stops reading 64 downloads 86 MiB,
   and one whose guest does its worst 308 MiB. A worker that takes connections for its pod also holds up to 512 it has
   not accepted at each port it takes them on (3134, and one the pod listens on), each with up to half a mebibyte it was
