@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -303,11 +304,52 @@ func launch(args []string) error {
 	if os.Getpid() != 1 { // or ending a worker would reach every process of its uid on the node: the VM's Firecracker
 		return errors.New("launch must be the first process of a PID namespace of its own")
 	}
-	for ; ; time.Sleep(500 * time.Millisecond) {
+	return l.run(aliveAddr)
+}
+
+// aliveAddr is where the launcher answers its probe: an abstract socket, which only its own network namespace reaches.
+const aliveAddr = "@vsock-egress-launch"
+
+// run makes a pass every half second, and answers its probes in the pause after each: one whose pass has not ended answers none.
+func (l *launcher) run(addr string) error {
+	probes, err := net.Listen("unix", addr)
+	if err != nil {
+		return err
+	}
+	defer probes.Close()
+	for {
 		if err := l.pass(); err != nil {
 			return err
 		}
+		pause := time.Now().Add(500 * time.Millisecond)
+		probes.(*net.UnixListener).SetDeadline(pause)
+		for {
+			c, err := probes.Accept()
+			if err != nil {
+				break
+			}
+			c.Write([]byte{1})
+			c.Close()
+		}
+		time.Sleep(time.Until(pause)) // an accept that failed before the pause was over leaves it its length
 	}
+}
+
+// alive is the launcher's readiness probe: it passes once the launcher answers, within dialWait.
+func alive([]string) error {
+	return ask(aliveAddr, dialWait)
+}
+
+func ask(addr string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	c, err := (&net.Dialer{Deadline: deadline}).Dial("unix", addr)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(deadline)
+	_, err = c.Read(make([]byte, 1))
+	return err
 }
 
 // wanted is the sandboxes that should have a worker now.

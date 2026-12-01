@@ -29,7 +29,7 @@ func main() {
 	log.SetFlags(0)
 	commands := map[string]func([]string) error{
 		"forward": forward, "ready": ready, "canary": canary, "redirect": redirect, "capture": redirectAll, // in the sandbox
-		"launch": launch, "check": check, "install": install, // on the node
+		"launch": launch, "alive": alive, "check": check, "install": install, // on the node
 		"work": work, "probe": probe, "reap": reap, // started by launch and check
 	}
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
