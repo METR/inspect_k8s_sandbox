@@ -98,9 +98,10 @@ class ContainerRestartedError(K8sError):
     unless a further restart occurs. With ``"raise"`` every later operation in
     the sandbox raises it again.
 
-    ``last_reason`` and ``last_exit_code`` describe how the container's last
-    instance stopped. ``node`` and ``runtime_class`` are attributes only: the
-    message can reach the agent under evaluation.
+    ``last_reason`` and ``last_exit_code`` are what Kubernetes last recorded for
+    the container: the instance stopped now, else the one before it.
+    ``node_name`` and ``runtime_class_name`` are kept out of the message, which
+    can reach the agent under evaluation.
     """
 
     def __init__(  # noqa: D107
@@ -111,8 +112,8 @@ class ContainerRestartedError(K8sError):
         restart_count: int,
         last_reason: str,
         last_exit_code: int | None = None,
-        node: str | None = None,
-        runtime_class: str | None = None,
+        node_name: str | None = None,
+        runtime_class_name: str | None = None,
         **kwargs: Any,
     ):
         self.pod_name = pod_name
@@ -120,9 +121,12 @@ class ContainerRestartedError(K8sError):
         self.restart_count = restart_count
         self.last_reason = last_reason
         self.last_exit_code = last_exit_code
-        self.node = node
-        self.runtime_class = runtime_class
-        exit_code = "" if last_exit_code is None else f", exit code {last_exit_code}"
+        self.node_name = node_name
+        self.runtime_class_name = runtime_class_name
+        exit_code = ""
+        if last_exit_code is not None:
+            exit_code = f", exit code {last_exit_code}"
+            kwargs["last_exit_code"] = last_exit_code
         super().__init__(
             f"Container '{container_name}' in pod '{pod_name}' has restarted "
             f"{restart_count} time(s) (last reason: {last_reason}{exit_code}); "

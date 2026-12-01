@@ -216,12 +216,18 @@ class Pod:
                     node_name=None,
                     runtime_class_name=None,
                 )
+                logger.warning(str(e))
             else:
                 self._info = dataclasses.replace(
                     self._info,
                     initial_restart_count=e.restart_count,
                 )
-            logger.warning(str(e))
+                logger.warning(
+                    "%s (node %s, runtime class %s)",
+                    e,
+                    e.node_name,
+                    e.runtime_class_name,
+                )
             return e
         return None
 
@@ -533,8 +539,8 @@ class Pod:
                 container_name=info.default_container_name,
                 restart_count=info.initial_restart_count + 1,
                 last_reason=reason,
-                node=info.node_name,
-                runtime_class=info.runtime_class_name,
+                node_name=info.node_name,
+                runtime_class_name=info.runtime_class_name,
             )
         )
 
