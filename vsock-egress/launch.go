@@ -162,8 +162,10 @@ func (n *node) sandbox(r record) (sandbox, error) {
 type child struct {
 	cmd     *exec.Cmd
 	uid     uint32
+	pod     string        // a worker's
 	done    chan struct{} // closed when the process has ended
 	reaper  *child        // a worker's, from when its end began until that reaper has ended
+	ending  bool          // a worker's: a reaper has been started for it, or the log says that it ended
 	unended time.Time     // when a worker's end first failed, or that was last in the log
 }
 
@@ -213,7 +215,7 @@ func (c *child) end(wait time.Duration) error {
 		if err != nil {
 			return err
 		}
-		c.reaper = reaper
+		c.reaper, c.ending = reaper, true
 	} else {
 		c.reaper.cmd.Process.Signal(syscall.SIGCONT) // a process of the reaper's uid outside this namespace can stop it, and the launcher's session may resume it
 	}
@@ -384,6 +386,10 @@ func (l *launcher) pass() error {
 	deadline := time.Now().Add(l.reap)
 	for id, w := range l.workers {
 		if sb, ok := wanted[id]; !ok || w.exited() {
+			if w.exited() && !w.ending { // by itself: the launcher had started no reaper for it
+				w.ending = true
+				log.Printf("%s: worker_ended: %v", w.pod, w.cmd.ProcessState)
+			}
 			if ok { // its sandbox has none now, and no start failed: one that ends after each start is this fault alone
 				l.fault(id, sb.pod, errors.New("its worker ended"))
 			}
@@ -426,6 +432,7 @@ func (l *launcher) pass() error {
 			delete(l.reported, id)
 		}
 		log.Printf("%s: worker %d as uid %d for proxy %q, siblings %q, ports %q, listen %q", sb.pod, w.cmd.Process.Pid, sb.uid, sb.target, sb.siblings, sb.ports, sb.listen)
+		w.pod = sb.pod
 		l.workers[id] = w
 		held[sb.uid] = true // wanted counts a uid's VMs, then reads each again: one whose directory came between is a second of this uid
 	}

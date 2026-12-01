@@ -111,6 +111,9 @@ failure, its workers' among them, has one word to alarm on:
   egress that keeps breaking. Again each minute while that lasts.
 - `uid <n>: worker_not_ended: <why>`: the launcher has failed for a minute to end a worker's processes, and no
   sandbox of that uid gets a worker meanwhile. Again each minute while that lasts.
+- `<pod>: worker_ended: <how>`: a worker ended that the launcher had not ended, with `exit status <n>` or
+  `signal: <name>`; the launcher starts the next. `signal: killed` is what the kernel leaves when it ends one for
+  memory.
 - `launch_failed: <why>` and `<pod>: work_failed: <why>`: the launcher or a worker ended with an error.
 - `<pod>: proxy_unreached: <why>`, then `<pod>: proxy_unreached: <n> streams since the last report` each minute.
 - `<pod>: streams_refused: a stream with no key, to no proxy or sibling of the pod's or no port it serves, or past the 128 open, of which those made to the pod may hold 64`
