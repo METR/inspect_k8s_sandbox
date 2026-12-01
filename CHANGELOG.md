@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `podGroup`: Kueue admits the release as one pod group named after it, reserving
+  quota for all of its pods or for none. `podGroup.additionalPods` counts the pods
+  `additionalResources` add.
 - `read_file()` and `write_file()` take a keyword-only `user`, as Inspect 0.3.286 asks
   of a sandbox provider: the file is read or written, and a write's directories made, as
   that user, through `runuser` over Kubernetes exec and by execd on a pod with execd.

@@ -115,6 +115,23 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The labels that put a pod in the release's Kueue pod group; nothing where podGroup is unset. */}}
+{{- define "agentEnv.podGroupLabels" -}}
+{{- if .Values.podGroup }}
+kueue.x-k8s.io/pod-group-name: {{ include "agentEnv.fullname" . | quote }}
+kueue.x-k8s.io/managed: "true"
+{{- end }}
+{{- end -}}
+
+{{/* The group's size, and the marks that hand the pod to Kueue's pod integration: its StatefulSet integration admits each StatefulSet alone. */}}
+{{- define "agentEnv.podGroupAnnotations" -}}
+{{- if .Values.podGroup }}
+kueue.x-k8s.io/pod-group-total-count: {{ add (len .Values.services) .Values.podGroup.additionalPods | quote }}
+kueue.x-k8s.io/pod-suspending-parent: agent-env
+kueue.x-k8s.io/pod-group-serving: "true"
+{{- end }}
+{{- end -}}
+
 {{/* toYaml, failing where Helm's renders nothing (it swallows its marshal errors), writes a "<<" key back as a merge, U+0085 as a space, or U+2028 or U+2029 as a line break. */}}
 {{- define "agentEnv.toYaml" -}}
 {{- if mustRegexMatch "[{,]\"<<\":" (toRawJson .) }}{{ fail "a \"<<\" key would merge into the mapping that holds it: rename it" }}{{ end -}}
