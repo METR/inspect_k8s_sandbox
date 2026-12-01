@@ -164,14 +164,14 @@ func work(args []string) error {
 	if err := w.annotated(*siblings, *ports); err != nil {
 		return err
 	}
-	ended := make(chan error)
+	var serves []func() error // each started once the worker is confined: none reads a byte before
 	// Before the sockets its forwarder's readiness waits for: a pod that is ready takes the connections made to it.
 	if *ports != "" {
 		l, err := taking(fmt.Sprintf(":%d", relayPort))
 		if err != nil {
 			return err
 		}
-		go func() { ended <- w.serve(l, w.arrive) }()
+		serves = append(serves, func() error { return w.serve(l, w.arrive) })
 	}
 	if *listened != "" {
 		l, err := taking(":" + *listened)
@@ -179,7 +179,7 @@ func work(args []string) error {
 			return err
 		}
 		at := uint16(l.Addr().(*net.TCPAddr).Port)
-		go func() { ended <- w.serve(l, func(c net.Conn) { w.arriveAt(c, at) }) }()
+		serves = append(serves, func() error { return w.serve(l, func(c net.Conn) { w.arriveAt(c, at) }) })
 	}
 	for port, carry := range map[int]func(net.Conn){streamPort: w.proxied, siblingPort: w.sibling} {
 		path := fmt.Sprintf("%s_%d", *vsock, port) // where Firecracker takes the guest's connection to (host, port)
@@ -188,7 +188,14 @@ func work(args []string) error {
 		if err != nil {
 			return err
 		}
-		go func() { ended <- w.serve(l, carry) }()
+		serves = append(serves, func() error { return w.serve(l, carry) })
+	}
+	if err := confine(); err != nil {
+		return err
+	}
+	ended := make(chan error)
+	for _, serve := range serves {
+		go func() { ended <- serve() }()
 	}
 	go func() {
 		for range time.Tick(time.Minute) {
