@@ -108,7 +108,7 @@ def test_container_restarted_raises_typed():
     assert err.restart_count == 3
     assert err.container_name == "default"
     assert err.last_reason == "OOMKilled"
-    assert (err.last_exit_code, err.node, err.runtime_class) == (
+    assert (err.last_exit_code, err.node_name, err.runtime_class_name) == (
         137,
         "node-1",
         "gvisor",
@@ -116,6 +116,29 @@ def test_container_restarted_raises_typed():
     assert "(last reason: OOMKilled, exit code 137)" in str(err)
     # The message can reach the agent under evaluation, so it names neither.
     assert "node-1" not in str(err) and "gvisor" not in str(err)
+
+
+def _restarted(last_exit_code: int | None) -> ContainerRestartedError:
+    return ContainerRestartedError(
+        pod_name="pod",
+        container_name="default",
+        restart_count=1,
+        last_reason="Error",
+        last_exit_code=last_exit_code,
+    )
+
+
+@pytest.mark.parametrize("last_exit_code", [137, 0])
+def test_container_restarted_error_gives_a_known_exit_code(last_exit_code):
+    message = str(_restarted(last_exit_code))
+    assert f"(last reason: Error, exit code {last_exit_code})" in message
+    assert f'"last_exit_code": "{last_exit_code}"' in message
+
+
+def test_container_restarted_error_leaves_out_an_unknown_exit_code():
+    message = str(_restarted(None))
+    assert "(last reason: Error)" in message
+    assert "exit_code" not in message
 
 
 @pytest.mark.parametrize(
@@ -187,7 +210,7 @@ def test_container_not_running_raises_before_its_restart_count_moves(
     assert excinfo.value.restart_count == restart_count + 1
     assert excinfo.value.last_reason == reason
     err = excinfo.value
-    facts = (err.last_exit_code, err.node, err.runtime_class)
+    facts = (err.last_exit_code, err.node_name, err.runtime_class_name)
     assert facts == (exit_code, "node-1", "kata")
 
 
@@ -203,6 +226,17 @@ def _make_pod(restarted_container_behavior: str = "raise") -> Pod:
         node_name="node-OLD",
         runtime_class_name="kata",
     )
+
+
+def test_warn_mode_logs_the_node_and_runtime_class_of_a_restart(caplog):
+    pod = _make_pod(restarted_container_behavior="warn")
+    with patch("k8s_sandbox._pod.op.k8s_client") as mock_client:
+        mock_client.return_value.read_namespaced_pod.return_value = _k8s_pod(
+            uid="uid-OLD", container_name="default", restart_count=1
+        )
+        with caplog.at_level("WARNING"):
+            pod._check_for_pod_restart_sync()
+    assert "(node node-1, runtime class gvisor)" in caplog.text
 
 
 def test_warn_mode_refreshes_uid_after_replacement():
@@ -419,12 +453,12 @@ def test_raise_mode_keeps_a_container_that_stopped_under_a_command(monkeypatch):
         # No pod is read on this path: where it ran is what the pod was first seen with.
         stopped = ("node-OLD", "kata", None)
         err = excinfo.value
-        assert (err.node, err.runtime_class, err.last_exit_code) == stopped
+        assert (err.node_name, err.runtime_class_name, err.last_exit_code) == stopped
         exec_op.return_value.exec.reset_mock()
         with pytest.raises(ContainerRestartedError) as again:
             asyncio.run(pod.exec(["true"], None, None, {}, None, None))
         err = again.value
-        assert (err.node, err.runtime_class, err.last_exit_code) == stopped
+        assert (err.node_name, err.runtime_class_name, err.last_exit_code) == stopped
         with pytest.raises(ContainerRestartedError):
             asyncio.run(pod.read_file(pathlib.Path("/x"), io.BytesIO()))
         exec_op.return_value.exec.assert_not_called()
