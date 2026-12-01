@@ -559,8 +559,8 @@ class Link:
             heard = time.monotonic() - self._last_tx < DEAD_AFTER
             self.ended = heard and not isinstance(e, ConnectionAbortedError)
             self.why.update(reader=repr(e), heard=heard)
-        except (ValueError, LookupError, TypeError):  # not execd's frames
-            pass
+        except (ValueError, LookupError, TypeError, RecursionError):
+            pass  # not execd's frames
         finally:
             self.why.setdefault("reader", "cancelled" if self.closed else "stopped")
             await self.close()
