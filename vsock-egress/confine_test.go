@@ -148,6 +148,7 @@ func TestWorkerServesStreamsUnderItsFilter(t *testing.T) {
 	defer proxy.Close()
 	self, _ := os.Executable()
 	worker := exec.Command(self, "work", "-pod", "ns/pod", "-vsock", vsock, "-target", proxy.Addr().String())
+	worker.Env = append(os.Environ(), "GODEBUG=multipathtcp=1") // as a launcher may pass on: Go would dial over Multipath TCP
 	said := &logged{}
 	worker.Stderr = said
 	if err := worker.Start(); err != nil {

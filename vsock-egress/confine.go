@@ -125,6 +125,8 @@ func confine() error {
 	}
 	// Go counts the CPUs it may use again each second, with calls of its own, until it is told a count.
 	runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+	// A GODEBUG passed on from the launcher can have Go dial over Multipath TCP, a protocol the filter ends the worker for: every dial stays plain, the resolver's too.
+	os.Setenv("GODEBUG", os.Getenv("GODEBUG")+",multipathtcp=0")
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// An unprivileged process may install a filter only with no_new_privs; TSYNC gives both to every other thread.
