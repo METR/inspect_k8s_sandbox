@@ -3148,6 +3148,37 @@ async def test_a_stdin_ack_that_is_not_one_ends_the_connection_quietly(
     assert "exception was never retrieved" not in caplog.text
 
 
+async def test_a_resumed_nested_too_deep_to_read_ends_the_connection_quietly(
+    tls_daemon: TlsDaemon,
+    clock: types.SimpleNamespace,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Regression: on Python 3.11 it ended the reader with an unretrieved exception."""
+    connections = 0
+
+    async def nests(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        _, call_id, _ = await read_frame(r)  # START, then each RESUME
+        if connections == 1:  # dropped: the client asks to resume
+            w.close()
+            return
+        if connections == 2:
+            w.write(frame(execd.RESUMED, call_id, b"[" * execd.MAX_CONTROL))
+        else:
+            w.write(frame(execd.EXIT, call_id, b'{"code": 0}'))
+        await r.read()
+
+    client = await tls_daemon(nests)
+
+    call = client.exec(["true"], None, None, {}, None, None)
+    result = await asyncio.wait_for(call, 30)
+
+    assert (result.returncode, connections) == (0, 3)
+    gc.collect()  # asyncio reports the reader's exception when the task is freed
+    assert "exception was never retrieved" not in caplog.text
+
+
 async def test_a_port_held_by_another_process_fails_at_once(
     daemons: Daemons, monkeypatch: pytest.MonkeyPatch
 ) -> None:

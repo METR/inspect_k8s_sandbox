@@ -557,8 +557,8 @@ class Link:
         except OSError as e:  # not its close_notify, nor after our silence: execd's own
             heard = time.monotonic() - self._last_tx < DEAD_AFTER
             self.ended = heard and not isinstance(e, ConnectionAbortedError)
-        except (ValueError, LookupError, TypeError):  # not execd's frames
-            pass
+        except (ValueError, LookupError, TypeError, RecursionError):
+            pass  # not execd's frames
         finally:
             await self.close()
 
