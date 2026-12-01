@@ -131,8 +131,9 @@ kueue.x-k8s.io/managed: "true"
 kueue.x-k8s.io/pod-group-total-count: {{ add (len .Values.services) .Values.podGroup.additionalPods | quote }}
 kueue.x-k8s.io/pod-suspending-parent: agent-env
 kueue.x-k8s.io/pod-group-serving: "true"
-{{- /* Kueue reads a group's name from this annotation before its label: no annotation of the release's may set it. */}}
+{{- /* Kueue reads a group's name from this annotation before its label, and with fast admission reserves the group as one pod's role: no annotation of the release's may set either. */}}
 kueue.x-k8s.io/pod-group-name: {{ include "agentEnv.fullname" . | quote }}
+kueue.x-k8s.io/pod-group-fast-admission: "false"
 {{- end }}
 {{- end -}}
 
