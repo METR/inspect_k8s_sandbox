@@ -1682,6 +1682,32 @@ func TestAKilledCommandsGroupIsContinuedThoughItsCommandEndsAtItsSigterm(t *test
 	said(t, frames, func(out string) bool { return strings.Contains(out, "x") })
 }
 
+// What a kill stopped in the command's group is continued by the group's SIGCONT alone: one by its id ahead of that can undo a grace's stop, and leaves a child being started stopped.
+func TestAKillContinuesWhatIsInTheCommandsGroupByTheGroupsSignal(t *testing.T) {
+	pidfdNoGroup.Store(1 << 30) // the group's SIGCONT then goes by number, behind a hook
+	t.Cleanup(func() { pidfdNoGroup.Store(0); beforeNumber.Store(nil) })
+	s, c, frames, _, first := ready(t, "", "sh", "-c", `(while :; do :; done) & echo $!; wait`)
+	child, _ := strconv.Atoi(strings.TrimSpace(first))
+	var state []string
+	look := func(bool) { state = stat(child) } // as the group's SIGCONT is about to go
+	beforeNumber.Store(&look)
+	s.dispatch(c, frame{kind: fKill, id: 80})
+	if exitStatus(t, frames); len(state) == 0 || state[0] != "T" {
+		t.Fatal("one of the command's group was continued ahead of the group's SIGCONT")
+	}
+}
+
+func TestAKillContinuesByItsIdWhatIsInAGroupItCannotSignal(t *testing.T) {
+	graced(t)                     // no grace ends: its SIGKILL would end what the SIGTERM should
+	prctl(prSetChildSubreaper, 1) // as execd: what the command leaves is reaped here, in its session
+	t.Cleanup(func() { prctl(prSetChildSubreaper, 0) })
+	this, _ := os.Executable()
+	// Its holder killed and itself out of the group, the command leaves a child in a group that no SIGCONT is sent to.
+	s, c, frames, _, _ := ready(t, "", "sh", "-c", `sleep 600.75 & h=$(cut -d" " -f5 /proc/$$/stat); kill -9 $h; while [ -e /proc/$h ]; do :; done; exec "$0" leave /bin/sleep 600.75`, this)
+	s.dispatch(c, frame{kind: fKill, id: 80})
+	exitStatus(t, frames) // sent once all that the kill signalled has ended: one left stopped keeps it back
+}
+
 // Regression: where no pidfd signals a group, the timer at the grace's end no longer stopped the command itself: a busy one kept the sweep's kill from a processor.
 func TestAKilledCommandIsStoppedWhenItsGraceIsUpThoughNoPidfdSignalsItsGroup(t *testing.T) {
 	end := graced(t)

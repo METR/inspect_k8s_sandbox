@@ -1081,19 +1081,30 @@ func (cl *call) sweep(pid int, as *syscall.Credential, status chan syscall.WaitS
 	defer cl.holder.Release()
 	defer func() { go cl.search(as, syscall.SIGKILL, nil) }() // off the exit's path: each read of an environment may wait behind its process's memory
 	// Continued with no lock held, and by the goroutine that closes pidfd: its number is another's after.
-	for _, p := range slices.Backward(apart) { // a child first: its parent, ended before it, would leave it stopped to the kernel's SIGHUP for an orphaned group
-		select {
-		case <-up: // the grace is over: what is still stopped is killed so
-		default:
-			signalIf(as, p, reached[p], syscall.SIGCONT)
+	slices.Reverse(apart)                           // a child first: its parent, ended before it, would leave it stopped to the kernel's SIGHUP for an orphaned group
+	outOf := func(ps []int, group int) (in []int) { // continues by its id each that is out of the group, and gives back the rest
+		for _, p := range ps {
+			select {
+			case <-up: // the grace is over: what is still stopped is killed so
+			default:
+				if f := stat(p); len(f) > 2 && f[2] == strconv.Itoa(group) {
+					in = append(in, p)
+				} else {
+					signalIf(as, p, reached[p], syscall.SIGCONT)
+				}
+			}
 		}
+		return in
 	}
+	in, group := outOf(apart, cl.group), cl.group        // what is in the command's group is left to the group's SIGCONT: one by its id ahead of that can undo the stop of a grace that is up, and has the kernel drop the group's for a child being started, born stopped
 	if !byPidfd(as, cl.holder, pidfd, syscall.SIGCONT) { // no group was signalled so (before Linux 6.9): by number, while that is its holder's
 		hook(&beforeNumber, false)
 		reaper.mu.Lock()
-		byNumber(as, cl.lead(), syscall.SIGCONT)
+		group = cl.lead()
+		byNumber(as, group, syscall.SIGCONT)
 		reaper.mu.Unlock()
 	}
+	outOf(in, group)   // what has left that group since, or is in one no SIGCONT went to
 	resume := func() { // as su and runuser, one stops itself at its child's stop: left so, it would sit out the grace
 		for p := range parents {
 			if f := stat(p); len(f) > 0 && f[0] == "T" {
@@ -1310,7 +1321,7 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 		}
 	}
 	maps.DeleteFunc(parents, func(p int, _ bool) bool { return reached[p] == "" })
-	// Each continued by its id: one stopped in setsid(2) may leave the group after its last listing.
+	// Each continued by its id once it is out of the group: one stopped in setsid(2) may leave it after its last listing.
 	apart = stopped
 	for _, p := range slices.Sorted(maps.Keys(reached)) { // the oldest first, as roots: the sweep continues a child before its parent
 		if p != lead && !seen[p] { // in the group and not under the command: listed once, it may have left the group since
