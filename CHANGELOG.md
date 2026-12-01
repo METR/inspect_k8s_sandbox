@@ -10,9 +10,10 @@
   as `node` and `runtime_class`, where Kubernetes gives them. One raised for a container
   that stopped under an operation reads no pod: it reports the node and runtime class the
   pod had when the sandbox started, and no exit code.
-- With `restarted_container_behavior="raise"`, an `exec()` that was sent again checks
-  for a restart once more before it returns its result, and raises the restart instead:
-  Kubernetes can show a restart only after the check that precedes the resend.
+- With `restarted_container_behavior="raise"`, an `exec()`, `read_file()` or
+  `write_file()` that was sent again checks for a restart once more after it succeeds,
+  and raises the restart instead of returning: Kubernetes can show a restart only after
+  the check that precedes the resend.
 - The `ExecResultUnknownError` of an exec that ended without the command's exit code
   quotes the status the API server sent.
 - `read_file()` and `write_file()` take a keyword-only `user`, as Inspect 0.3.286 asks
