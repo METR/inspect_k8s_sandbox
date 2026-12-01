@@ -334,18 +334,7 @@ class K8sSandboxEnvironment(SandboxEnvironment):
                     result = await self._pod.exec(
                         cmd, input, cwd, env or {}, user, timeout
                     )
-            if (
-                attempt.retry_state.attempt_number > 1
-                and self._pod.info.restarted_container_behavior == "raise"
-            ):
-                # Sent again, it may have run in a container that replaced the one the
-                # sample had, which Kubernetes can show only now. Retried by itself: a
-                # failed read of the pod must not send the command a third time.
-                async for check in self._retry(
-                    op, message="restart check failed: checking again"
-                ):
-                    with check:
-                        await self._pod.check_for_pod_restart()
+            await self._check_after_resend(op, attempt.retry_state.attempt_number)
             log_trace(f"Completed: {op}.", **(log_kwargs | {"result": result}))
             return result
 
@@ -389,6 +378,7 @@ class K8sSandboxEnvironment(SandboxEnvironment):
                         # Kubernetes may show a restart only after the failure.
                         await self._pod.check_for_pod_restart()
                     await self._pod.write_file(data, Path(file), user)
+            await self._check_after_resend(op, attempt.retry_state.attempt_number)
 
     @overload
     async def read_file(
@@ -427,6 +417,7 @@ class K8sSandboxEnvironment(SandboxEnvironment):
                             temp_file.seek(0)
                             temp_file.truncate()
                         await self._pod.read_file(Path(file), temp_file, user)
+                await self._check_after_resend(op, attempt.retry_state.attempt_number)
                 temp_file.seek(0)
                 return (
                     temp_file.read() if not text else temp_file.read().decode("utf-8")
@@ -441,6 +432,19 @@ class K8sSandboxEnvironment(SandboxEnvironment):
             vscode_command=self._get_vscode_connection_command(user),
             container=self._pod.info.default_container_name,
         )
+
+    async def _check_after_resend(self, op: str, sent: int) -> None:
+        """In "raise" mode, check for a restart after a resent operation succeeds."""
+        if sent == 1 or self._pod.info.restarted_container_behavior != "raise":
+            return
+        # It may have run in a container that replaced the one the sample had, which
+        # Kubernetes can show only now. Retried by itself: a failed read of the pod
+        # must not send the operation a third time.
+        async for check in self._retry(
+            op, message="restart check failed: checking again"
+        ):
+            with check:
+                await self._pod.check_for_pod_restart()
 
     def _retry(self, op: str, **kwargs: str) -> AsyncRetrying:
         return _retry(

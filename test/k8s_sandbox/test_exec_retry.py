@@ -260,68 +260,95 @@ class TestExecRetryExhausted:
         assert mock_exec.call_count == 5
 
 
-class TestExecRestartCheckAfterResend:
-    """In "raise" mode a command sent again is not answered from a new container."""
+# What each takes, and how often it checks for a restart here before it is sent again:
+# exec() checks in Pod.exec, which these tests replace.
+@pytest.mark.parametrize(
+    ("operation", "args", "checks_before_resend"),
+    [
+        ("exec", (["echo", "hello"],), 0),
+        ("read_file", ("/tmp/f",), 1),
+        ("write_file", ("/tmp/f", "x"), 1),
+    ],
+    ids=["exec", "read_file", "write_file"],
+)
+class TestRestartCheckAfterResend:
+    """In "raise" mode an operation sent again is not answered from a new container."""
 
-    async def test_a_result_from_a_restarted_container_is_not_returned(self) -> None:
-        """Kubernetes may show a restart only after the resend's own check."""
+    async def test_a_result_from_a_restarted_container_is_not_returned(
+        self, operation: str, args: tuple[object, ...], checks_before_resend: int
+    ) -> None:
+        """Kubernetes may show a restart only after the check that precedes a resend."""
         sandbox, mock_pod = _make_sandbox()
-        mock_pod.exec.side_effect = [ConnectionError("cut"), _success_result()]
-        mock_pod.check_for_pod_restart.side_effect = pod_error.ContainerRestartedError(
-            pod_name="test-pod",
-            container_name="default",
-            restart_count=1,
-            last_reason="Error",
-        )
+        sent = getattr(mock_pod, operation)
+        sent.side_effect = [ConnectionError("cut"), _success_result()]
+        mock_pod.check_for_pod_restart.side_effect = [
+            *[None] * checks_before_resend,
+            pod_error.ContainerRestartedError(
+                pod_name="test-pod",
+                container_name="default",
+                restart_count=1,
+                last_reason="Error",
+            ),
+        ]
 
         with pytest.raises(K8sError) as error:
-            await sandbox.exec(["echo", "hello"])
+            await getattr(sandbox, operation)(*args)
 
         assert isinstance(error.value.__cause__, pod_error.ContainerRestartedError)
-        assert mock_pod.exec.call_count == 2
+        assert sent.call_count == 2
 
-    async def test_a_failed_pod_read_does_not_send_the_command_a_third_time(
-        self, caplog: pytest.LogCaptureFixture
+    async def test_a_failed_pod_read_does_not_send_it_a_third_time(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        operation: str,
+        args: tuple[object, ...],
+        checks_before_resend: int,
     ) -> None:
         sandbox, mock_pod = _make_sandbox()
-        mock_pod.exec.side_effect = [ConnectionError("cut"), _success_result()]
+        sent = getattr(mock_pod, operation)
+        sent.side_effect = [ConnectionError("cut"), _success_result()]
         mock_pod.check_for_pod_restart.side_effect = [
+            *[None] * checks_before_resend,
             ApiException(status=503, reason="Unavailable"),
             None,
         ]
 
         with caplog.at_level("WARNING"):
-            result = await sandbox.exec(["echo", "hello"])
+            await getattr(sandbox, operation)(*args)
 
-        assert result.stdout == "ok"
-        assert mock_pod.exec.call_count == 2
+        assert sent.call_count == 2
         assert caplog.text.count("sending it again") == 1
         assert caplog.text.count("checking again") == 1
 
     @pytest.mark.parametrize(
-        ("behavior", "outcomes"),
+        ("behavior", "resent"),
         [
-            # Every exec would read its pod twice.
-            pytest.param("raise", [_success_result()], id="sent-once"),
+            # Every operation would read its pod once more.
+            pytest.param("raise", False, id="sent-once"),
             # "warn" mode adopts a restarted container at the next operation.
-            pytest.param(
-                "warn", [ConnectionError("cut"), _success_result()], id="warn-mode"
-            ),
+            pytest.param("warn", True, id="warn-mode"),
         ],
     )
-    async def test_no_other_exec_reads_its_pod_again(
-        self, behavior: str, outcomes: list[object]
+    async def test_no_other_operation_reads_its_pod_after_it_succeeds(
+        self,
+        operation: str,
+        args: tuple[object, ...],
+        checks_before_resend: int,
+        behavior: str,
+        resent: bool,
     ) -> None:
         sandbox, mock_pod = _make_sandbox()
         mock_pod.info = dataclasses.replace(
             mock_pod.info,
             restarted_container_behavior=behavior,
         )
-        mock_pod.exec.side_effect = outcomes
+        failures = [ConnectionError("cut")] if resent else []
+        getattr(mock_pod, operation).side_effect = [*failures, _success_result()]
 
-        await sandbox.exec(["echo", "hello"])
+        await getattr(sandbox, operation)(*args)
 
-        mock_pod.check_for_pod_restart.assert_not_awaited()
+        checks = mock_pod.check_for_pod_restart.await_count
+        assert checks == (checks_before_resend if resent else 0)
 
 
 # -- read_file retry tests --
