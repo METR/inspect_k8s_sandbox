@@ -690,6 +690,47 @@ def test_priority_class_name_is_not_per_service(chart_dir: Path) -> None:
         )
 
 
+def test_a_pod_group_holds_every_pod_of_the_release(chart_dir: Path) -> None:
+    documents = _run_helm_template(
+        chart_dir,
+        set_str="services.nginx.image=nginx,podGroup.additionalPods=1,"
+        "labels.kueue\\.x-k8s\\.io/queue-name=q",
+        # Kueue reads both before the chart's label and the pods' own roles.
+        set_string="annotations.kueue\\.x-k8s\\.io/pod-group-fast-admission=true,"
+        "services.nginx.podAnnotations.kueue\\.x-k8s\\.io/pod-group-name=nginx",
+    )
+
+    pods = [
+        stateful_set["spec"]["template"]["metadata"]
+        for stateful_set in _get_documents(documents, "StatefulSet")
+    ]
+    assert len(pods) == 2
+    for pod in pods:
+        # A pod left out or miscounted, and Kueue never admits the group.
+        assert pod["labels"]["kueue.x-k8s.io/pod-group-name"] == "agent-env-my-release"
+        assert (
+            pod["annotations"]["kueue.x-k8s.io/pod-group-name"]
+            == "agent-env-my-release"
+        )
+        assert pod["annotations"]["kueue.x-k8s.io/pod-group-fast-admission"] == "false"
+        assert pod["annotations"]["kueue.x-k8s.io/pod-group-total-count"] == "3"
+        # Without these Kueue's StatefulSet integration admits each StatefulSet alone.
+        assert pod["labels"]["kueue.x-k8s.io/managed"] == "true"
+        assert (
+            pod["annotations"]["kueue.x-k8s.io/pod-suspending-parent"] != "statefulset"
+        )
+        # A group not marked as serving gives a finished pod's quota to another release.
+        assert pod["annotations"]["kueue.x-k8s.io/pod-group-serving"] == "true"
+
+
+def test_a_pod_group_names_its_queue(chart_dir: Path) -> None:
+    # Kueue gates a group that names no queue for good: Helm would wait out its timeout.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(chart_dir, set_str="podGroup.additionalPods=0")
+
+    assert "kueue.x-k8s.io/queue-name" in exc_info.value.stderr
+
+
 @pytest.mark.parametrize(
     ("overrides", "expected_coredns_image", "expected_coredns_command"),
     [

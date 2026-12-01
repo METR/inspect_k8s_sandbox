@@ -7,6 +7,9 @@
   `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's
   egress policy selects its services alone, and a new policy denies any other pod of the
   release all egress. Give such a pod an egress policy of its own for what it must reach.
+- Add `podGroup`: Kueue admits the release as one pod group named after it, reserving
+  quota for all of its pods or for none. `podGroup.additionalPods` counts the pods
+  `additionalResources` add.
 - Needs Inspect 0.3.275 or later, and anyio 4.16.0 or later.
 - Fix `write_file()` and `read_file()` over Kubernetes exec hanging when the exec
   stalls: they are retried after 60 seconds without progress, or once 1 MiB of an

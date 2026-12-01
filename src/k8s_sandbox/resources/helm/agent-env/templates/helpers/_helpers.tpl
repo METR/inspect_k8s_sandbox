@@ -115,6 +115,28 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The labels that put a pod in the release's Kueue pod group; nothing where podGroup is unset. */}}
+{{- define "agentEnv.podGroupLabels" -}}
+{{- if .Values.podGroup }}
+{{- /* A suspending parent skips Kueue's check for a queue, and its default queue: a group with none would be gated for good. */}}
+{{- if not (get (default (dict) .Values.labels) "kueue.x-k8s.io/queue-name") }}{{ fail "podGroup needs labels to name the Kueue queue as kueue.x-k8s.io/queue-name: Kueue admits no group that names none, and its pods would wait for good" }}{{ end }}
+kueue.x-k8s.io/pod-group-name: {{ include "agentEnv.fullname" . | quote }}
+kueue.x-k8s.io/managed: "true"
+{{- end }}
+{{- end -}}
+
+{{/* The group's size, and the marks that hand the pod to Kueue's pod integration: its StatefulSet integration admits each StatefulSet alone. */}}
+{{- define "agentEnv.podGroupAnnotations" -}}
+{{- if .Values.podGroup }}
+kueue.x-k8s.io/pod-group-total-count: {{ add (len .Values.services) .Values.podGroup.additionalPods | quote }}
+kueue.x-k8s.io/pod-suspending-parent: agent-env
+kueue.x-k8s.io/pod-group-serving: "true"
+{{- /* Kueue reads a group's name from this annotation before its label, and with fast admission reserves the group as one pod's role: no annotation of the release's may set either. */}}
+kueue.x-k8s.io/pod-group-name: {{ include "agentEnv.fullname" . | quote }}
+kueue.x-k8s.io/pod-group-fast-admission: "false"
+{{- end }}
+{{- end -}}
+
 {{/* toYaml, failing where Helm's renders nothing (it swallows its marshal errors), writes a "<<" key back as a merge, U+0085 as a space, or U+2028 or U+2029 as a line break. */}}
 {{- define "agentEnv.toYaml" -}}
 {{- if mustRegexMatch "[{,]\"<<\":" (toRawJson .) }}{{ fail "a \"<<\" key would merge into the mapping that holds it: rename it" }}{{ end -}}
