@@ -29,6 +29,7 @@ spec:
       labels:
         {{- include "agentEnv.labelsFromValues" $ | nindent 8 }}
         {{- include "agentEnv.selectorLabels" $ | nindent 8 }}
+        {{- include "agentEnv.podGroupLabels" $ | nindent 8 }}
         {{- /* The StatefulSet gets this via helm.sh/chart; Pods don't, and knowing
                which chart version created a leaked Pod is useful when triaging. */}}
         aisi.gov.uk/k8s-sandbox-version: {{ $.Chart.Version | quote }}
@@ -40,6 +41,9 @@ spec:
         inspect/service: {{ $name | quote }}
       {{- $podAnnotations := deepCopy (default (dict) $.Values.annotations) }}
       {{- range $key, $value := $service.podAnnotations }}
+      {{- $_ := set $podAnnotations $key $value }}
+      {{- end }}
+      {{- range $key, $value := fromYaml (include "agentEnv.podGroupAnnotations" $) }}
       {{- $_ := set $podAnnotations $key $value }}
       {{- end }}
       {{- $egressProxy := include "agentEnv.egressProxy" (dict "root" $ "service" $service) }}
