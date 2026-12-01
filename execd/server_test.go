@@ -89,6 +89,18 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
+	if os.Getenv("EXECD_TEST_MAIN_LOSES_ITS_THREAD") != "" { // goroutines lock themselves to the thread they run on until one has the first, for good: a main not locked to it goes on, and calls execve, on another
+		for first, tries := false, 0; !first && tries < 16; tries++ {
+			found := make(chan bool)
+			go func() {
+				runtime.LockOSThread()
+				if found <- syscall.Gettid() == os.Getpid(); syscall.Gettid() == os.Getpid() {
+					select {}
+				}
+			}()
+			first = <-found
+		}
+	}
 	if len(os.Args) > 6 && os.Args[1] == "as" || len(os.Args) > 1 && (os.Args[1] == "listen" || os.Args[1] == "serve" || os.Args[1] == "connect" || os.Args[1] == "search" || os.Args[1] == "hold") {
 		main()
 		return
@@ -1198,6 +1210,62 @@ func TestACommandIsFoundOnThePathAsItsUser(t *testing.T) {
 	// A child of execd that switched user would share its memory till it execs: the flag is reset.
 	if dumpable() {
 		t.Fatal("dumpable once it has run a command as another user")
+	}
+}
+
+// Regression: a SIGTERM sent to the helper's first thread was lost when another thread called execve.
+func TestTheHelpersCommandKeepsASignalPendingForItsFirstThread(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("only root's helper takes an identity")
+	}
+	env, held, err := os.Pipe() // the helper waits for its environment, and is no command until it has it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	said, says, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer said.Close()
+	runtime.LockOSThread() // the mask is this thread's, which ends with its goroutine, and that of what it starts
+	// SIGUSR1 stands in for SIGTERM, which Go never leaves blocked: blocked, it stays pending for the command to show.
+	usr1 := uint64(1) << (syscall.SIGUSR1 - 1)
+	if _, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 0, uintptr(unsafe.Pointer(&usr1)), 0, 8, 0, 0); errno != 0 { // SIG_BLOCK
+		t.Fatal(errno)
+	}
+	reaper.mu.Lock() // so the reaper cannot collect the exit before it is registered
+	// As root itself, whom this test may signal where root has no CAP_KILL; the rest as run() starts it.
+	p, err := os.StartProcess("/proc/self/exe", []string{"/proc/self/exe", "as", "", "0", "0", "", "/bin/sh", "-c", `exec "$@"`, "/bin/sh", "grep", "SigPnd", "/proc/self/status"},
+		&os.ProcAttr{Env: []string{"GOMAXPROCS=1", "EXECD_TEST_MAIN_LOSES_ITS_THREAD=1"}, Files: []*os.File{nil, says, os.Stderr, env}})
+	if err != nil {
+		reaper.mu.Unlock()
+		t.Fatal(err)
+	}
+	exited := reaper.watch(p.Pid)
+	reaper.mu.Unlock()
+	env.Close()
+	says.Close()
+
+	err = syscall.Tgkill(p.Pid, p.Pid, syscall.SIGUSR1) // to its first thread alone, as a kill's SIGTERM can be
+	p.Release()
+	if _, sent := held.Write([]byte("[]")); err != nil || sent != nil {
+		t.Fatal(err, sent)
+	}
+	held.Close()
+
+	deadline := time.Now().Add(30 * time.Second)
+	said.SetReadDeadline(deadline)
+	status, err := io.ReadAll(said)
+	_, field, _ := strings.Cut(string(status), "SigPnd:")
+	pending, _ := strconv.ParseUint(strings.TrimSpace(field), 16, 64)
+	select {
+	case ws := <-exited:
+		if err != nil || ws.ExitStatus() != 0 || pending&usr1 == 0 {
+			t.Fatalf("the helper's command ended with %v and said %q (%v): want the SIGUSR1 sent to the helper's first thread pending for it", ws, status, err)
+		}
+	case <-time.After(time.Until(deadline)):
+		t.Fatalf("the helper's command said %q (%v) and did not end", status, err)
 	}
 }
 
