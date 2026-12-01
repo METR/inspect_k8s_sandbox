@@ -13,7 +13,8 @@
 - With `restarted_container_behavior="raise"`, an `exec()`, `read_file()` or
   `write_file()` that was sent again checks for a restart once more after it succeeds,
   and raises the restart instead of returning: Kubernetes can show a restart only after
-  the check that precedes the resend.
+  the check that precedes the resend. If the pod cannot be read then, the operation's
+  result stands and a warning is logged.
 - The `ExecResultUnknownError` of an exec that ended without the command's exit code
   quotes the status the API server sent.
 - `read_file()` and `write_file()` take a keyword-only `user`, as Inspect 0.3.286 asks
