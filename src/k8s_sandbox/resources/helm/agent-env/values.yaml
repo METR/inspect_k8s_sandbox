@@ -98,7 +98,9 @@ corednsSecurityContext:
 priorityClassName: null
 # -- (object) Have Kueue admit the release as one pod group, in the queue that `labels` must name as
 # `kueue.x-k8s.io/queue-name`. `additionalPods` counts the pods `additionalResources` add: each includes
-# `agentEnv.labelsFromValues`, `agentEnv.podGroupLabels` and `agentEnv.podGroupAnnotations`.
+# `agentEnv.labelsFromValues`, `agentEnv.podGroupLabels` and `agentEnv.podGroupAnnotations`. Kueue never admits a group
+# of more than 18 roles (10 in Kueue 0.18, 8 before), a role being the pods whose containers request the same resources
+# and ports, with the same node selector, tolerations and runtime class.
 # @default -- Unset: Kueue admits each StatefulSet on its own
 podGroup: null
 # -- A collection of services to deploy within the agent environment. A service can
