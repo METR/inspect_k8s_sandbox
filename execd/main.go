@@ -27,8 +27,13 @@ import (
 	"time"
 )
 
-// As early as it can be; only a binary its exec can't read (mode 111, and no CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH) closes the window.
-func init() { undumpable() }
+func init() {
+	// As early as it can be; only a binary its exec can't read (mode 111, and no CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH) closes the window.
+	undumpable()
+	if len(os.Args) > 6 && os.Args[1] == "as" { // become's execve runs on the first thread, which keeps a signal sent to it alone
+		runtime.LockOSThread()
+	}
+}
 
 func main() {
 	if len(os.Args) > 6 && os.Args[1] == "as" { // how run() starts a command for another user
