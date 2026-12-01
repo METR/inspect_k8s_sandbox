@@ -567,6 +567,7 @@ func TestSiblingWhoseNameAnswersThatItHasNoAddressIsNotReachedWhereItWas(t *test
 // working starts the real work for a pod whose guest shows key, and returns its vsock socket and what the guest takes of each connection handed into it.
 func working(t *testing.T, key []byte, flags ...string) (vsock string, took <-chan string) {
 	t.Helper()
+	asTheImage(t) // the worker confines itself: with cgo, a thread the C library starts after that ends it
 	if os.Geteuid() == 0 {
 		t.Skip("a worker does not run as root")
 	}
@@ -579,12 +580,24 @@ func working(t *testing.T, key []byte, flags ...string) (vsock string, took <-ch
 		taken <- string(hello)
 	})
 	worker := exec.Command(os.Args[0], append([]string{"work", "-pod", "ns/pod", "-vsock", vsock}, flags...)...)
+	said := &logged{}
+	worker.Stderr = said
 	if err := worker.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		worker.Process.Kill()
+	gone := make(chan struct{})
+	go func() {
 		worker.Wait()
+		close(gone)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-gone: // as one does at a call its filter's list lacks
+			t.Errorf("the worker ended by itself, with %v; it wrote %q", worker.ProcessState, said.String())
+		default:
+		}
+		worker.Process.Kill()
+		<-gone
 	})
 	for _, port := range []int{siblingPort, streamPort} { // it serves once its sockets are there, which come in no set order
 		for deadline := time.Now().Add(budget); ; time.Sleep(10 * time.Millisecond) {
@@ -594,6 +607,12 @@ func working(t *testing.T, key []byte, flags ...string) (vsock string, took <-ch
 			} else if time.Now().After(deadline) {
 				t.Fatalf("the worker did not come to listen for its pod's connections at vsock port %d: %v", port, err)
 			}
+		}
+	}
+	// It confines itself once it listens, whatever it listens for: what the tests of working then carry, it carries under its filter.
+	for deadline := time.Now().Add(budget); status(t, worker.Process.Pid, "Seccomp_filters") == status(t, os.Getpid(), "Seccomp_filters"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the worker serves its pod's siblings and callers under no seccomp filter of its own")
 		}
 	}
 	return vsock, taken
@@ -1309,6 +1328,9 @@ const brokenReaper = "VSOCK_EGRESS_TEST_BROKEN_REAPER"
 const fullDisk = "VSOCK_EGRESS_TEST_FULL_DISK"
 
 func TestMain(m *testing.M) {
+	if try, ok := os.LookupEnv(confined); ok {
+		tryConfined(try)
+	}
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") { // tests start this binary as its commands
 		switch how := os.Getenv(brokenReaper); {
 		case os.Args[1] == "reap" && how == "fails":

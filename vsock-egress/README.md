@@ -80,7 +80,9 @@ Each node needs these three. `vsock-egress install <the kubelet's seccomp direct
 - `vsock-egress launch` as process 1 of a container of its own, as root with the capabilities `SYS_ADMIN`, `SETUID` and
   `SETGID` and no other, under the launcher's profile, with the node's `/var/lib/nitro-sandbox/firecracker` and
   `/run/netns` mounted with `HostToContainer` propagation and `/var/lib/cni/results` read-only. Keep its pod off the
-  host network, or a sandbox deleted before the launcher started can raise `no_worker`. Every sandbox's worker runs in
+  host network, or a sandbox deleted before the launcher started can raise `no_worker`. Its `resolv.conf` must name
+  servers at IPv4 addresses: once it listens a worker makes no IPv6 socket, and the kernel ends one that tries
+  (`worker_ended`, below). Every sandbox's worker runs in
   that container's cgroup. Measured there: an idle worker holds 4 MiB, a sandbox that stops reading 64 downloads 86 MiB,
   and one whose guest does its worst 308 MiB. A worker that takes connections for its pod also holds up to 512 it has
   not accepted at each port it takes them on (3134, and one the pod listens on), each with up to half a mebibyte it was
@@ -111,6 +113,11 @@ failure, its workers' among them, has one word to alarm on:
   egress that keeps breaking. Again each minute while that lasts.
 - `uid <n>: worker_not_ended: <why>`: the launcher has failed for a minute to end a worker's processes, and no
   sandbox of that uid gets a worker meanwhile. Again each minute while that lasts.
+- `<pod>: worker_ended: <how>`: a worker ended that the launcher had not ended, with `exit status <n>` or
+  `signal: <name>`; the launcher starts the next. `signal: killed` is what the kernel leaves when it ends one for
+  memory. `signal: bad system call` is a worker the kernel ended for a system call outside the list it allows itself
+  once it listens: either code that is not the worker's ran in it, or the list lacks a call that this build or this
+  node needs. The node's kernel or audit log names the call (`type=1326 ... syscall=<number>`).
 - `launch_failed: <why>` and `<pod>: work_failed: <why>`: the launcher or a worker ended with an error.
 - `<pod>: proxy_unreached: <why>`, then `<pod>: proxy_unreached: <n> streams since the last report` each minute.
 - `<pod>: streams_refused: a stream with no key, to no proxy or sibling of the pod's or no port it serves, or past the 128 open, of which those made to the pod may hold 64`

@@ -8,7 +8,13 @@ permissions:
 
 jobs:
   go:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm] # Hawk's nodes are of both architectures, and each numbers its system calls its own way
+        go: ["1.26", "1.27"] # the Dockerfile here builds with the first, Hawk's with the second
+    env:
+      CGO_ENABLED: "0" # as both build the image: a worker's filter lists that build's system calls
     defaults:
       run:
         working-directory: vsock-egress
@@ -16,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: ${{ matrix.go }}
           cache-dependency-path: vsock-egress/go.sum
       - run: sudo modprobe vsock_loopback # without it the forwarder's tests would skip
       - run: go vet ./... && go test -v ./... # -v: a test that skips is named in the log
