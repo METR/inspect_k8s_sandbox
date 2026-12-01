@@ -46,12 +46,15 @@ spec:
     matchLabels:
       io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
       {{- include "agentEnv.selectorLabels" $ | nindent 6 }}
-    {{- with keys $egressProxies | sortAlpha }}
     matchExpressions:
+      {{- /* A pod that additionalResources adds, as an egress proxy, is no service: it takes none of these grants. */}}
+      - key: inspect/service
+        operator: Exists
+      {{- with keys $egressProxies | sortAlpha }}
       - key: inspect/service
         operator: NotIn
         values: {{ toJson . }}
-    {{- end }}
+      {{- end }}
   egress:
     - toEndpoints:
       - matchLabels:
@@ -167,6 +170,26 @@ spec:
       io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
       {{- include "agentEnv.selectorLabels" $ | nindent 6 }}
   ingress:
+    - {}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ template "agentEnv.fullname" $ -}}-additional-pods-default-deny-egress
+  annotations:
+    {{- include "agentEnv.toYaml" $.Values.annotations | nindent 4 }}
+  labels:
+    {{- include "agentEnv.toYaml" $.Values.labels | nindent 4 }}
+spec:
+  description: Default deny egress for a pod of the release that is no service, as one additionalResources adds. Allow other policies to be more specific.
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+      {{- include "agentEnv.selectorLabels" $ | nindent 6 }}
+    matchExpressions:
+      - key: inspect/service
+        operator: DoesNotExist
+  egress:
     - {}
 {{- if .Values.networks }}
   {{- range $svcName, $svc := .Values.services }}
