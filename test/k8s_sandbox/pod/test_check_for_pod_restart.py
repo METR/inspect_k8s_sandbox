@@ -108,11 +108,14 @@ def test_container_restarted_raises_typed():
     assert err.restart_count == 3
     assert err.container_name == "default"
     assert err.last_reason == "OOMKilled"
-    assert (err.exit_code, err.node, err.runtime_class) == (137, "node-1", "gvisor")
-    assert (
-        "(last reason: OOMKilled, exit code 137, node node-1, runtime class gvisor)"
-        in str(err)
+    assert (err.last_exit_code, err.node, err.runtime_class) == (
+        137,
+        "node-1",
+        "gvisor",
     )
+    assert "(last reason: OOMKilled, exit code 137)" in str(err)
+    # The message can reach the agent under evaluation, so it names neither.
+    assert "node-1" not in str(err) and "gvisor" not in str(err)
 
 
 @pytest.mark.parametrize(
@@ -184,7 +187,8 @@ def test_container_not_running_raises_before_its_restart_count_moves(
     assert excinfo.value.restart_count == restart_count + 1
     assert excinfo.value.last_reason == reason
     err = excinfo.value
-    assert (err.exit_code, err.node, err.runtime_class) == (exit_code, "node-1", "kata")
+    facts = (err.last_exit_code, err.node, err.runtime_class)
+    assert facts == (exit_code, "node-1", "kata")
 
 
 def _make_pod(restarted_container_behavior: str = "raise") -> Pod:
@@ -415,12 +419,12 @@ def test_raise_mode_keeps_a_container_that_stopped_under_a_command(monkeypatch):
         # No pod is read on this path: where it ran is what the pod was first seen with.
         stopped = ("node-OLD", "kata", None)
         err = excinfo.value
-        assert (err.node, err.runtime_class, err.exit_code) == stopped
+        assert (err.node, err.runtime_class, err.last_exit_code) == stopped
         exec_op.return_value.exec.reset_mock()
         with pytest.raises(ContainerRestartedError) as again:
             asyncio.run(pod.exec(["true"], None, None, {}, None, None))
         err = again.value
-        assert (err.node, err.runtime_class, err.exit_code) == stopped
+        assert (err.node, err.runtime_class, err.last_exit_code) == stopped
         with pytest.raises(ContainerRestartedError):
             asyncio.run(pod.read_file(pathlib.Path("/x"), io.BytesIO()))
         exec_op.return_value.exec.assert_not_called()

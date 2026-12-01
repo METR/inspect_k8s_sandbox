@@ -97,6 +97,10 @@ class ContainerRestartedError(K8sError):
     its cached restart count, so subsequent operations do not report it again
     unless a further restart occurs. With ``"raise"`` every later operation in
     the sandbox raises it again.
+
+    ``last_reason`` and ``last_exit_code`` describe how the container's last
+    instance stopped. ``node`` and ``runtime_class`` are attributes only: the
+    message can reach the agent under evaluation.
     """
 
     def __init__(  # noqa: D107
@@ -106,7 +110,7 @@ class ContainerRestartedError(K8sError):
         container_name: str,
         restart_count: int,
         last_reason: str,
-        exit_code: int | None = None,
+        last_exit_code: int | None = None,
         node: str | None = None,
         runtime_class: str | None = None,
         **kwargs: Any,
@@ -115,20 +119,17 @@ class ContainerRestartedError(K8sError):
         self.container_name = container_name
         self.restart_count = restart_count
         self.last_reason = last_reason
-        self.exit_code = exit_code
+        self.last_exit_code = last_exit_code
         self.node = node
         self.runtime_class = runtime_class
-        facts = {"exit_code": exit_code, "node": node, "runtime_class": runtime_class}
-        known = {k: v for k, v in facts.items() if v is not None}
-        details = "".join(f", {k.replace('_', ' ')} {v}" for k, v in known.items())
+        exit_code = "" if last_exit_code is None else f", exit code {last_exit_code}"
         super().__init__(
             f"Container '{container_name}' in pod '{pod_name}' has restarted "
-            f"{restart_count} time(s) (last reason: {last_reason}{details}); "
+            f"{restart_count} time(s) (last reason: {last_reason}{exit_code}); "
             "in-memory pod state is no longer guaranteed",
             pod=pod_name,
             container=container_name,
             restart_count=restart_count,
             last_reason=last_reason,
-            **known,
             **kwargs,
         )
