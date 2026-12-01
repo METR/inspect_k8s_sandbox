@@ -1237,7 +1237,7 @@ func stat(pid int) []string {
 func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig syscall.Signal, until time.Time) (reached, listed map[int]string, parents map[int]bool, apart []int) {
 	byNumber(as, lead, syscall.SIGSTOP) // the group at once, so that none starts another
 	var stopped []int
-	seen, grouped, waits := map[int]bool{}, map[int]bool{}, time.Now().Add(time.Second)
+	seen, waits := map[int]bool{}, time.Now().Add(time.Second)
 	reached, parents = map[int]string{}, map[int]bool{}
 	for _, root := range slices.Sorted(maps.Keys(roots)) { // the oldest first, which started the rest; each only while it is the process that started then
 		if root != lead && signalIf(as, root, roots[root], syscall.SIGSTOP) {
@@ -1265,7 +1265,7 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 			if f := stat(p); len(f) > 19 {
 				ppid, _ := strconv.Atoi(f[1])
 				children[ppid], started[p], parents[ppid] = append(children[ppid], p), f[19], true
-				if grouped[p] = p == lead || lead != 0 && f[2] == strconv.Itoa(lead); grouped[p] { // by this listing: one that took the group's stop in setsid(2) has left it since, and is continued by its id
+				if p == lead || lead != 0 && f[2] == strconv.Itoa(lead) { // in the command's group: its signals are the group's
 					reached[p] = f[19]
 				}
 			}
@@ -1303,7 +1303,8 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 		byNumber(as, lead, sig)
 	}
 	maps.DeleteFunc(parents, func(p int, _ bool) bool { return reached[p] == "" })
-	apart = slices.DeleteFunc(stopped, func(p int) bool { return grouped[p] })
+	// Each continued by its id: one stopped in setsid(2) may leave the group after its last listing.
+	apart = stopped
 	for p := range reached {
 		if p != lead && !seen[p] { // in the group and not under the command: listed once, it may have left the group since
 			apart = append(apart, p)
