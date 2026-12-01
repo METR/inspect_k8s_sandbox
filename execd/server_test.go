@@ -2425,6 +2425,7 @@ func TestAKillContinuesWhatWasStoppedAsItLeftTheGroup(t *testing.T) {
 	for _, command := range []string{
 		`"$0" leaving & wait`,            // a child of the command: the kill stops it by its id too
 		`("$0" leaving &); sleep 600.75`, // in the group and no longer under the command: only the group's stop reaches it
+		`h=$(cut -d" " -f5 /proc/$$/stat); kill -9 $h; while [ -e /proc/$h ]; do :; done; ("$0" leaving &); sleep 600.75`, // as that, once the command has killed its holder: the group's SIGTERM misses it
 	} {
 		for _, last := range []bool{false, true} { // it leaves at the kill's first listing, or after its last
 			s, c, frames, _, first := ready(t, "", "sh", "-c", command, this)

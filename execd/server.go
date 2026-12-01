@@ -1301,6 +1301,13 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 			signalIf(as, p, reached[p], sig)
 		}
 		byNumber(as, lead, sig)
+		for p, started := range reached {
+			if p != lead && !seen[p] { // listed in the group, not under the command, and out of it after the group's signal: that may have missed it
+				if f := stat(p); len(f) > 2 && f[2] != strconv.Itoa(lead) {
+					signalIf(as, p, started, sig)
+				}
+			}
+		}
 	}
 	maps.DeleteFunc(parents, func(p int, _ bool) bool { return reached[p] == "" })
 	// Each continued by its id: one stopped in setsid(2) may leave the group after its last listing.
