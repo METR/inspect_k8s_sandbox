@@ -1305,7 +1305,7 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 	maps.DeleteFunc(parents, func(p int, _ bool) bool { return reached[p] == "" })
 	// Each continued by its id: one stopped in setsid(2) may leave the group after its last listing.
 	apart = stopped
-	for p := range reached {
+	for _, p := range slices.Sorted(maps.Keys(reached)) { // the oldest first, as roots: the sweep continues a child before its parent
 		if p != lead && !seen[p] { // in the group and not under the command: listed once, it may have left the group since
 			apart = append(apart, p)
 		}
