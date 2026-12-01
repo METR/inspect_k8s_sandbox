@@ -93,7 +93,7 @@ var holdR = func() *os.File {
 var workdir, _ = syscall.Getwd() // where execd started, and so does a command given no cwd; the kernel's name for it
 
 // Tests hold execd at these points, or hear that it has reached them.
-var afterRead, afterDrainCheck, beforeStart, beforeKill, afterTaken, beforeExit, beforeWait, beforeNumber atomic.Pointer[func(late bool)]
+var afterRead, afterDrainCheck, beforeStart, beforeKill, afterListing, afterTaken, beforeExit, beforeWait, beforeNumber atomic.Pointer[func(late bool)]
 
 func hook(h *atomic.Pointer[func(late bool)], late bool) {
 	if f := h.Load(); f != nil {
@@ -1265,12 +1265,13 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 			if f := stat(p); len(f) > 19 {
 				ppid, _ := strconv.Atoi(f[1])
 				children[ppid], started[p], parents[ppid] = append(children[ppid], p), f[19], true
-				if p == lead || lead != 0 && f[2] == strconv.Itoa(lead) { // in the command's group: its signals are the group's
-					reached[p], grouped[p] = f[19], true
+				if grouped[p] = p == lead || lead != 0 && f[2] == strconv.Itoa(lead); grouped[p] { // by this listing: one that took the group's stop in setsid(2) has left it since, and is continued by its id
+					reached[p] = f[19]
 				}
 			}
 		}
 		listed = started
+		hook(&afterListing, pass > 0)
 		var queue []int
 		for root, was := range roots {
 			if root == lead || seen[root] && was == started[root] { // else its id is another process's now, and what runs under that none of the call's
@@ -1302,7 +1303,13 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 		byNumber(as, lead, sig)
 	}
 	maps.DeleteFunc(parents, func(p int, _ bool) bool { return reached[p] == "" })
-	return reached, listed, parents, slices.DeleteFunc(stopped, func(p int) bool { return grouped[p] })
+	apart = slices.DeleteFunc(stopped, func(p int) bool { return grouped[p] })
+	for p := range reached {
+		if p != lead && !seen[p] { // in the group and not under the command: listed once, it may have left the group since
+			apart = append(apart, p)
+		}
+	}
+	return reached, listed, parents, apart
 }
 
 // stopping reports whether a thread of pid still runs or sleeps: any of them may be the one starting a process.
