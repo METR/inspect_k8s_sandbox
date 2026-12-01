@@ -50,11 +50,13 @@ from k8s_sandbox._manager import (
 )
 from k8s_sandbox._pod import Pod
 from k8s_sandbox._pod.error import (
+    ContainerRestartedError,
     ContainerStoppedError,
     ExecdResultUnknownError,
     ExecutableNotFoundError,
     GetReturncodeError,
     PodError,
+    PodReplacedError,
 )
 from k8s_sandbox._pod.executor import PodOpExecutor
 from k8s_sandbox._prereqs import validate_prereqs
@@ -440,11 +442,23 @@ class K8sSandboxEnvironment(SandboxEnvironment):
         # It may have run in a container that replaced the one the sample had, which
         # Kubernetes can show only now. Retried by itself: a failed read of the pod
         # must not send the operation a third time.
-        async for check in self._retry(
-            op, message="restart check failed: checking again"
-        ):
-            with check:
-                await self._pod.check_for_pod_restart()
+        try:
+            async for check in self._retry(
+                op, message="restart check failed: checking again"
+            ):
+                with check:
+                    await self._pod.check_for_pod_restart()
+        except (PodReplacedError, ContainerRestartedError):
+            raise
+        except Exception as e:
+            # The operation succeeded, and a pod that cannot be read does not undo it.
+            # The next operation checks again.
+            log_warn(
+                "restart check after a resend gave up: keeping the operation's result",
+                op=op,
+                pod=self._pod.info.name,
+                error=f"{type(e).__name__}: {e}",
+            )
 
     def _retry(self, op: str, **kwargs: str) -> AsyncRetrying:
         return _retry(

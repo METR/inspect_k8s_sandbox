@@ -320,6 +320,28 @@ class TestRestartCheckAfterResend:
         assert caplog.text.count("sending it again") == 1
         assert caplog.text.count("checking again") == 1
 
+    async def test_a_pod_that_cannot_be_read_does_not_fail_what_succeeded(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        operation: str,
+        args: tuple[object, ...],
+        checks_before_resend: int,
+    ) -> None:
+        """Regression: an API server down after the resend failed a command that ran."""
+        sandbox, mock_pod = _make_sandbox()
+        sent = getattr(mock_pod, operation)
+        sent.side_effect = [ConnectionError("cut"), _success_result()]
+        mock_pod.check_for_pod_restart.side_effect = [
+            *[None] * checks_before_resend,
+            *[ApiException(status=503, reason="Unavailable")] * 5,
+        ]
+
+        with caplog.at_level("WARNING"):
+            await getattr(sandbox, operation)(*args)
+
+        assert sent.call_count == 2
+        assert "keeping the operation's result" in caplog.text
+
     @pytest.mark.parametrize(
         ("behavior", "resent"),
         [
