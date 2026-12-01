@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,
+  such as an egress proxy, no longer gets the release's egress grants (`allowDomains`,
+  `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's
+  egress policy selects its services alone, and a new policy denies any other pod of the
+  release all egress. Give such a pod an egress policy of its own for what it must reach.
 - Add `podGroup`: Kueue admits the release as one pod group named after it, reserving
   quota for all of its pods or for none. `podGroup.additionalPods` counts the pods
   `additionalResources` add.

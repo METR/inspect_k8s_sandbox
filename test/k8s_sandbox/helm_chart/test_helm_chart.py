@@ -1316,6 +1316,33 @@ def test_a_pod_that_names_an_egress_proxy_reaches_only_that_name_and_port(
     assert pods["matchLabels"]["app.kubernetes.io/instance"] == "my-release"
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        pytest.param(None, id="no service names a proxy"),
+        pytest.param(f"services.default.podAnnotations.{_EGRESS_PROXY}", id="one does"),
+    ],
+)
+def test_the_release_opens_nothing_to_a_pod_that_is_no_service_of_it(
+    chart_dir: pathlib.Path, test_resources_dir: pathlib.Path, named: str | None
+) -> None:
+    documents = _run_helm_template(
+        chart_dir,
+        test_resources_dir / "multiple-services-values.yaml",
+        "egressForwarderImage=vsock-egress:1",
+        named,
+    )
+
+    # An egress proxy that additionalResources adds carries the release's labels: under
+    # the services' grants it would reach the release's pods and look up their names,
+    # and under no egress policy at all it would reach anything.
+    assert [
+        policy["spec"]["egress"]
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, None)
+    ] == [[{}]]
+
+
 _SIBLINGS = "inspect-k8s-sandbox/egress-siblings"
 _SERVED = "inspect-k8s-sandbox/ingress-ports"
 
@@ -2075,11 +2102,11 @@ def test_policies_select_admit_and_reach_no_other_releases_pods(
         spec = policy["spec"]
         assert spec.keys() <= read, policy
         ends = [spec["endpointSelector"]]
-        # The default deny's empty rule selects its pods and admits no one.
+        # A default deny's empty rule selects its pods and admits or reaches no one.
         for rule in filter(None, spec.get("ingress", [])):
             assert rule.keys() <= {"fromEndpoints", "toPorts", "icmps"}, policy
             ends += rule.get("fromEndpoints") or [{}]
-        for rule in spec.get("egress", []):
+        for rule in filter(None, spec.get("egress", [])):
             assert rule.keys() <= {"toEndpoints", "toPorts"}, policy
             others = dns if "toPorts" in rule else []  # The cluster's DNS, on ports.
             ends += [to for to in rule.get("toEndpoints") or [{}] if to not in others]
@@ -2093,7 +2120,8 @@ def test_no_egress_rule_mixes_kinds_of_peer(chart_dir: pathlib.Path) -> None:
     documents = _run_helm_template(chart_dir, set_str=allow)
 
     for policy in _get_documents(documents, "CiliumNetworkPolicy"):
-        for rule in policy["spec"].get("egress", []):
+        # A default deny's empty rule has no peer to mix.
+        for rule in filter(None, policy["spec"].get("egress", [])):
             # Cilium drops the whole policy for a rule that mixes kinds of peer.
             assert len(rule.keys() - {"toPorts"}) == 1, rule
 
@@ -2334,7 +2362,9 @@ def _values_at(node: Any, key: str) -> list[Any]:
     return found + [value for child in children for value in _values_at(child, key)]
 
 
-def _selector_matches_service(match_labels: dict[str, Any], service_name: str) -> bool:
+def _selector_matches_service(
+    match_labels: dict[str, Any], service_name: str | None
+) -> bool:
     """Whether an endpointSelector's matchLabels selects `service_name`'s pod.
 
     It selects the pod if it carries no inspect/service label (release-wide, e.g.
@@ -2344,12 +2374,20 @@ def _selector_matches_service(match_labels: dict[str, Any], service_name: str) -
     return service_label is None or service_label == service_name
 
 
-def _selects(policy: dict[str, Any], service_name: str) -> bool:
-    """Whether a policy's endpointSelector selects `service_name`'s pod."""
+def _selects(policy: dict[str, Any], service_name: str | None) -> bool:
+    """Whether a policy's endpointSelector selects `service_name`'s pod.
+
+    With no name, a pod that carries the release's labels and is no service's.
+    """
     selector = policy["spec"]["endpointSelector"]
     return _selector_matches_service(selector["matchLabels"], service_name) and all(
         expression["key"] == "inspect/service"
-        and (service_name in expression["values"]) == (expression["operator"] == "In")
+        and (
+            (service_name is not None) == (expression["operator"] == "Exists")
+            if expression["operator"] in ("Exists", "DoesNotExist")
+            else (service_name in expression["values"])
+            == (expression["operator"] == "In")
+        )
         for expression in selector.get("matchExpressions", [])
     )
 
