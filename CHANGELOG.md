@@ -9,14 +9,15 @@
 - `ContainerRestartedError` reports the exit code Kubernetes last recorded for the
   container, in its message and as `last_exit_code`, and the pod's node and runtime
   class as `node_name` and `runtime_class_name`, where Kubernetes gives them. In `warn`
-  mode the logged warning names the node and runtime class too. One raised for a
-  container that stopped under an operation reads no pod: it reports the node and
-  runtime class the pod had when the sandbox started, and no exit code.
+  mode the logged warning names the node and runtime class too, and in `raise` mode a
+  warning names them once, when the restart is first found. One raised for a container
+  that stopped under an operation reads no pod: it reports the node and runtime class
+  the pod had when the sandbox started, and no exit code.
 - With `restarted_container_behavior="raise"`, an `exec()`, `read_file()` or
   `write_file()` that was sent again checks for a restart once more after it succeeds,
   and raises the restart instead of returning: Kubernetes can show a restart only after
   the check that precedes the resend. If the pod cannot be read then, the operation's
-  result stands and a warning is logged.
+  result stands, a warning is logged, and the sandbox's next operation checks first.
 - The `ExecResultUnknownError` of an exec that ended without the command's exit code
   quotes the status the API server sent.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,

@@ -373,6 +373,34 @@ class TestRestartCheckAfterResend:
         assert checks == (checks_before_resend if resent else 0)
 
 
+@pytest.mark.parametrize(
+    ("then", "args"),
+    [
+        ("exec", (["echo", "hello"],)),
+        ("read_file", ("/tmp/f",)),
+        ("write_file", ("/tmp/f", "x")),
+    ],
+    ids=["exec", "read_file", "write_file"],
+)
+async def test_a_check_the_pod_could_not_be_read_for_is_made_before_the_next_operation(
+    then: str, args: tuple[object, ...]
+) -> None:
+    """A file operation sent once checks nothing by itself where its check is off."""
+    sandbox, mock_pod = _make_sandbox()
+    mock_pod.exec.side_effect = [ConnectionError("cut"), _success_result()]
+    unreadable = [ApiException(status=503, reason="Unavailable")] * 5
+    mock_pod.check_for_pod_restart.side_effect = [*unreadable, None]
+    await sandbox.exec(["echo", "hello"])
+    mock_pod.exec.side_effect = None
+    mock_pod.exec.return_value = _success_result()
+
+    await getattr(sandbox, then)(*args)
+
+    assert mock_pod.check_for_pod_restart.await_count == len(unreadable) + 1
+    await getattr(sandbox, then)(*args)
+    assert mock_pod.check_for_pod_restart.await_count == len(unreadable) + 1
+
+
 # -- read_file retry tests --
 
 

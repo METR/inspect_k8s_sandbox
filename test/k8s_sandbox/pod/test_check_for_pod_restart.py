@@ -228,6 +228,19 @@ def _make_pod(restarted_container_behavior: str = "raise") -> Pod:
     )
 
 
+def test_raise_mode_logs_the_node_and_runtime_class_of_a_restart_once(caplog):
+    pod = _make_pod()
+    with patch("k8s_sandbox._pod.op.k8s_client") as mock_client:
+        mock_client.return_value.read_namespaced_pod.return_value = _k8s_pod(
+            uid="uid-OLD", container_name="default", restart_count=1
+        )
+        with caplog.at_level("WARNING"):
+            for _ in range(2):
+                with pytest.raises(ContainerRestartedError):
+                    pod._check_for_pod_restart_sync()
+    assert caplog.text.count("(node node-1, runtime class gvisor)") == 1
+
+
 def test_warn_mode_logs_the_node_and_runtime_class_of_a_restart(caplog):
     pod = _make_pod(restarted_container_behavior="warn")
     with patch("k8s_sandbox._pod.op.k8s_client") as mock_client:
@@ -433,9 +446,10 @@ def _healthy_pod_response() -> MagicMock:
     return _k8s_pod(uid="uid-OLD", container_name="default", restart_count=0)
 
 
-def test_raise_mode_keeps_a_container_that_stopped_under_a_command(monkeypatch):
+def test_raise_mode_keeps_a_container_that_stopped_under_a_command(monkeypatch, caplog):
     # Kata's 255, the container still shown running: later operations must fail.
     monkeypatch.setenv("INSPECT_POD_RESTART_CHECK", "false")
+    caplog.set_level("WARNING")
     with (
         patch("k8s_sandbox._pod.op.k8s_client", autospec=True) as mock_client,
         patch("k8s_sandbox._pod.pod.ExecuteOperation", autospec=True) as exec_op,
@@ -463,6 +477,8 @@ def test_raise_mode_keeps_a_container_that_stopped_under_a_command(monkeypatch):
             asyncio.run(pod.read_file(pathlib.Path("/x"), io.BytesIO()))
         exec_op.return_value.exec.assert_not_called()
         read_op.return_value.read_file.assert_not_called()
+    # Once, for the operator: the message leaves the node out.
+    assert caplog.text.count("(node node-OLD, runtime class kata)") == 1
 
 
 def test_warn_mode_reports_a_container_that_stopped_under_a_command():
