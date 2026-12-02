@@ -61,6 +61,14 @@ func TestMain(m *testing.M) {
 		firstProcess(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "leaving" { // says its id, leaves its group when it is continued, and ends at its SIGTERM
+		continued := make(chan os.Signal, 1)
+		signal.Notify(continued, syscall.SIGCONT)
+		os.Stdout.WriteString(strconv.Itoa(os.Getpid()) + "\n")
+		<-continued
+		syscall.Setpgid(0, 0)
+		select {}
+	}
 	if len(os.Args) > 2 && os.Args[1] == "refused" {
 		refused(os.Args[2])
 		return
@@ -1742,6 +1750,32 @@ func TestAKilledCommandsGroupIsContinuedThoughItsCommandEndsAtItsSigterm(t *test
 	said(t, frames, func(out string) bool { return strings.Contains(out, "x") })
 }
 
+// What a kill stopped in the command's group is continued by the group's SIGCONT alone: one by its id ahead of that can undo a grace's stop, and leaves a child being started stopped.
+func TestAKillContinuesWhatIsInTheCommandsGroupByTheGroupsSignal(t *testing.T) {
+	pidfdNoGroup.Store(1 << 30) // the group's SIGCONT then goes by number, behind a hook
+	t.Cleanup(func() { pidfdNoGroup.Store(0); beforeNumber.Store(nil) })
+	s, c, frames, _, first := ready(t, "", "sh", "-c", `(while :; do :; done) & echo $!; wait`)
+	child, _ := strconv.Atoi(strings.TrimSpace(first))
+	var state []string
+	look := func(bool) { state = stat(child) } // as the group's SIGCONT is about to go
+	beforeNumber.Store(&look)
+	s.dispatch(c, frame{kind: fKill, id: 80})
+	if exitStatus(t, frames); len(state) == 0 || state[0] != "T" {
+		t.Fatal("one of the command's group was continued ahead of the group's SIGCONT")
+	}
+}
+
+func TestAKillContinuesByItsIdWhatIsInAGroupItCannotSignal(t *testing.T) {
+	graced(t)                     // no grace ends: its SIGKILL would end what the SIGTERM should
+	prctl(prSetChildSubreaper, 1) // as execd: what the command leaves is reaped here, in its session
+	t.Cleanup(func() { prctl(prSetChildSubreaper, 0) })
+	this, _ := os.Executable()
+	// Its holder killed and itself out of the group, the command leaves a child in a group that no SIGCONT is sent to.
+	s, c, frames, _, _ := ready(t, "", "sh", "-c", `sleep 600.75 & h=$(cut -d" " -f5 /proc/$$/stat); kill -9 $h; while [ -e /proc/$h ]; do :; done; exec "$0" leave /bin/sleep 600.75`, this)
+	s.dispatch(c, frame{kind: fKill, id: 80})
+	exitStatus(t, frames) // sent once all that the kill signalled has ended: one left stopped keeps it back
+}
+
 // Regression: where no pidfd signals a group, the timer at the grace's end no longer stopped the command itself: a busy one kept the sweep's kill from a processor.
 func TestAKilledCommandIsStoppedWhenItsGraceIsUpThoughNoPidfdSignalsItsGroup(t *testing.T) {
 	end := graced(t)
@@ -2472,6 +2506,56 @@ func TestAKillReachesWhatIsStartedAsItKills(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%d processes the command started outlived its kill", len(live()))
 			}
+		}
+	}
+}
+
+// Regression: a process that took its group's SIGSTOP in setsid(2) was stopped out of the group, never continued, and its kill waited out the grace.
+func TestAKillContinuesWhatWasStoppedAsItLeftTheGroup(t *testing.T) {
+	graced(t)                     // no grace ends: its SIGKILL would end what the SIGTERM should
+	prctl(prSetChildSubreaper, 1) // as execd: what the command leaves is reaped here
+	t.Cleanup(func() { prctl(prSetChildSubreaper, 0) })
+	this, _ := os.Executable()
+	for _, command := range []string{
+		`"$0" leaving & wait`,            // a child of the command: the kill stops it by its id too
+		`("$0" leaving &); sleep 600.75`, // in the group and no longer under the command: only the group's stop reaches it
+		`h=$(cut -d" " -f5 /proc/$$/stat); kill -9 $h; while [ -e /proc/$h ]; do :; done; ("$0" leaving &); sleep 600.75`, // as that, once the command has killed its holder: the group's SIGTERM misses it
+	} {
+		for _, last := range []bool{false, true} { // it leaves at the kill's first listing, or after its last
+			s, c, frames, _, first := ready(t, "", "sh", "-c", command, this)
+			leaver, _ := strconv.Atoi(strings.TrimSpace(first))
+			if leaver <= 0 {
+				t.Fatalf("%s said %q: want the id of the process that leaves the group", command, first)
+			}
+			if strings.Contains(command, `("$0" leaving &)`) {
+				until(t, "the process was not left to execd", func() bool { f := stat(leaver); return len(f) > 1 && f[1] == strconv.Itoa(os.Getpid()) })
+			}
+			var once sync.Once
+			left := false
+			leave := func(late bool) { // at that listing it is in the group, stopped: it goes on as one in setsid(2) does, and is stopped again out of the group
+				if late != last { // these kills list twice
+					return
+				}
+				once.Do(func() {
+					group := stat(leaver)
+					syscall.Kill(leaver, syscall.SIGCONT)
+					for deadline := time.Now().Add(30 * time.Second); !left && time.Now().Before(deadline); time.Sleep(time.Millisecond) { // no t.Fatal here: the kill holds the reaper's lock
+						f := stat(leaver)
+						left = len(f) > 2 && len(group) > 2 && f[2] != group[2]
+					}
+					syscall.Kill(leaver, syscall.SIGSTOP)
+				})
+			}
+			afterListing.Store(&leave)
+			t.Cleanup(func() { afterListing.Store(nil) })
+
+			s.dispatch(c, frame{kind: fKill, id: 80})
+
+			if !left {
+				t.Fatalf("%s, after the last listing %v: the process did not leave its group", command, last)
+			}
+			exitStatus(t, frames) // sent once all that the kill signalled has ended: one left stopped keeps it back
+			afterListing.Store(nil)
 		}
 	}
 }

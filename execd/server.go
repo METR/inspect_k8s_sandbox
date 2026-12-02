@@ -93,7 +93,7 @@ var holdR = func() *os.File {
 var workdir, _ = syscall.Getwd() // where execd started, and so does a command given no cwd; the kernel's name for it
 
 // Tests hold execd at these points, or hear that it has reached them.
-var afterRead, afterDrainCheck, beforeStart, beforeKill, afterTaken, beforeExit, beforeWait, beforeNumber atomic.Pointer[func(late bool)]
+var afterRead, afterDrainCheck, beforeStart, beforeKill, afterListing, afterTaken, beforeExit, beforeWait, beforeNumber atomic.Pointer[func(late bool)]
 
 func hook(h *atomic.Pointer[func(late bool)], late bool) {
 	if f := h.Load(); f != nil {
@@ -1081,19 +1081,30 @@ func (cl *call) sweep(pid int, as *syscall.Credential, status chan syscall.WaitS
 	defer cl.holder.Release()
 	defer func() { go cl.search(as, syscall.SIGKILL, nil) }() // off the exit's path: each read of an environment may wait behind its process's memory
 	// Continued with no lock held, and by the goroutine that closes pidfd: its number is another's after.
-	for _, p := range slices.Backward(apart) { // a child first: its parent, ended before it, would leave it stopped to the kernel's SIGHUP for an orphaned group
-		select {
-		case <-up: // the grace is over: what is still stopped is killed so
-		default:
-			signalIf(as, p, reached[p], syscall.SIGCONT)
+	slices.Reverse(apart)                           // a child first: its parent, ended before it, would leave it stopped to the kernel's SIGHUP for an orphaned group
+	outOf := func(ps []int, group int) (in []int) { // continues by its id each that is out of the group, and gives back the rest
+		for _, p := range ps {
+			select {
+			case <-up: // the grace is over: what is still stopped is killed so
+			default:
+				if f := stat(p); len(f) > 2 && f[2] == strconv.Itoa(group) {
+					in = append(in, p)
+				} else {
+					signalIf(as, p, reached[p], syscall.SIGCONT)
+				}
+			}
 		}
+		return in
 	}
+	in, group := outOf(apart, cl.group), cl.group        // what is in the command's group is left to the group's SIGCONT: one by its id ahead of that can undo the stop of a grace that is up, and has the kernel drop the group's for a child being started, born stopped
 	if !byPidfd(as, cl.holder, pidfd, syscall.SIGCONT) { // no group was signalled so (before Linux 6.9): by number, while that is its holder's
 		hook(&beforeNumber, false)
 		reaper.mu.Lock()
-		byNumber(as, cl.lead(), syscall.SIGCONT)
+		group = cl.lead()
+		byNumber(as, group, syscall.SIGCONT)
 		reaper.mu.Unlock()
 	}
+	outOf(in, group)   // what has left that group since, or is in one no SIGCONT went to
 	resume := func() { // as su and runuser, one stops itself at its child's stop: left so, it would sit out the grace
 		for p := range parents {
 			if f := stat(p); len(f) > 0 && f[0] == "T" {
@@ -1237,7 +1248,7 @@ func stat(pid int) []string {
 func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig syscall.Signal, until time.Time) (reached, listed map[int]string, parents map[int]bool, apart []int) {
 	byNumber(as, lead, syscall.SIGSTOP) // the group at once, so that none starts another
 	var stopped []int
-	seen, grouped, waits := map[int]bool{}, map[int]bool{}, time.Now().Add(time.Second)
+	seen, waits := map[int]bool{}, time.Now().Add(time.Second)
 	reached, parents = map[int]string{}, map[int]bool{}
 	for _, root := range slices.Sorted(maps.Keys(roots)) { // the oldest first, which started the rest; each only while it is the process that started then
 		if root != lead && signalIf(as, root, roots[root], syscall.SIGSTOP) {
@@ -1266,11 +1277,12 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 				ppid, _ := strconv.Atoi(f[1])
 				children[ppid], started[p], parents[ppid] = append(children[ppid], p), f[19], true
 				if p == lead || lead != 0 && f[2] == strconv.Itoa(lead) { // in the command's group: its signals are the group's
-					reached[p], grouped[p] = f[19], true
+					reached[p] = f[19]
 				}
 			}
 		}
 		listed = started
+		hook(&afterListing, pass > 0)
 		var queue []int
 		for root, was := range roots {
 			if root == lead || seen[root] && was == started[root] { // else its id is another process's now, and what runs under that none of the call's
@@ -1300,9 +1312,23 @@ func signalTree(as *syscall.Credential, lead int, roots map[int]string, sig sysc
 			signalIf(as, p, reached[p], sig)
 		}
 		byNumber(as, lead, sig)
+		for p, started := range reached {
+			if p != lead && !seen[p] { // listed in the group, not under the command, and out of it after the group's signal: that may have missed it
+				if f := stat(p); len(f) > 2 && f[2] != strconv.Itoa(lead) {
+					signalIf(as, p, started, sig)
+				}
+			}
+		}
 	}
 	maps.DeleteFunc(parents, func(p int, _ bool) bool { return reached[p] == "" })
-	return reached, listed, parents, slices.DeleteFunc(stopped, func(p int) bool { return grouped[p] })
+	// Each continued by its id once it is out of the group: one stopped in setsid(2) may leave it after its last listing.
+	apart = stopped
+	for _, p := range slices.Sorted(maps.Keys(reached)) { // the oldest first, as roots: the sweep continues a child before its parent
+		if p != lead && !seen[p] { // in the group and not under the command: listed once, it may have left the group since
+			apart = append(apart, p)
+		}
+	}
+	return reached, listed, parents, apart
 }
 
 // stopping reports whether a thread of pid still runs or sleeps: any of them may be the one starting a process.
