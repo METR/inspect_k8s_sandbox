@@ -231,12 +231,18 @@ allowEntities:
 A service that sets `egress: peers` takes none of them: its Pod reaches the release's
 other services and looks up names in its own namespace. A service it reaches that has
 internet access can still relay for it, so put it on a [network](#networks) that no
-service with internet access joins.
+service with internet access joins. Policies outside the chart still apply: Cilium allow
+rules add up, so one that lets the Pod look up any name or reach other cluster services
+opens those again.
 
 ```yaml
 services:
   game:
     image: ubuntu:24.04
+    command:
+      - sh
+      - -c
+      - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
     ports:
       - protocol: TCP
         port: 8000
@@ -244,6 +250,10 @@ services:
     egress: peers
   player:
     image: ubuntu:24.04
+    command:
+      - sh
+      - -c
+      - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
     networks: [scored]
     egress: peers
 networks:
