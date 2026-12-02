@@ -551,6 +551,14 @@ class Pod:
         with self._restart_lock:
             if self._restart_error is None:
                 self._restart_error = error
+                if isinstance(error, ContainerRestartedError):
+                    # For the operator: the message can reach the agent and has neither.
+                    logger.warning(
+                        "%s (node %s, runtime class %s)",
+                        error,
+                        error.node_name,
+                        error.runtime_class_name,
+                    )
             return self._restart_error
 
     def _raise_restart(self) -> None:
