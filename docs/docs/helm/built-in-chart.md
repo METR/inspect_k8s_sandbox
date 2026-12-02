@@ -230,18 +230,36 @@ allowEntities:
   - "world"
 ```
 
-### Services without internet access
+### Egress per service
 
-`allowDomains`, `allowCIDR` and `allowEntities` apply to every service of the release.
-A service that sets `egress: peers` takes none of them: its Pod reaches the release's
-other services and looks up names in its own namespace. A service it reaches that has
-internet access can still relay for it, so put it on a [network](#networks) that no
-service with internet access joins. Policies outside the chart still apply: Cilium allow
-rules add up, so one that lets the Pod look up any name or reach other cluster services
-opens those again.
+`allowDomains`, `allowCIDR` and `allowEntities` apply to every service of the release,
+unless the service sets `egress`. Such a service takes none of the release's three:
+
+- `egress: none` leaves its Pod the release's other services and lookups of names in
+  its own namespace.
+- `egress` as a mapping of `allowDomains`, `allowCIDR` and `allowEntities` adds what it
+  lists, each key working as the release's key of that name does. Its domains get ports
+  80 and 443 only: `allowDomainsPorts` applies to the release's own domains.
+
+A service it reaches that has more internet access can still relay for it, so put it on
+a [network](#networks) that no such service joins. Policies outside the chart still
+apply: Cilium allow rules add up, so one that lets the Pod look up any name or reach
+other cluster services opens those again.
 
 ```yaml
+allowEntities:
+  - "world"
 services:
+  builder:
+    image: ubuntu:24.04
+    command:
+      - sh
+      - -c
+      - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
+    egress:
+      allowDomains:
+        - "pypi.org"
+        - "files.pythonhosted.org"
   game:
     image: ubuntu:24.04
     command:
@@ -252,7 +270,7 @@ services:
       - protocol: TCP
         port: 8000
     networks: [scored]
-    egress: peers
+    egress: none
   player:
     image: ubuntu:24.04
     command:
@@ -260,7 +278,7 @@ services:
       - -c
       - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
     networks: [scored]
-    egress: peers
+    egress: none
 networks:
   scored: {}
 ```
