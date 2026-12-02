@@ -64,9 +64,9 @@ corednsUpstream: ["10.96.0.10"]
 priorityClassName: sandbox-low
 ```
 
-With `networkPolicy.enabled: false`, a task that declares an allowlist, `networks`, or
-`network_mode: none` (`networkIsolated`) fails at install, because nothing would
-enforce it.
+With `networkPolicy.enabled: false`, a task that declares an allowlist, `networks`,
+`egress` or `network_mode: none` (`networkIsolated`) fails at install, because nothing
+would enforce it.
 
 
 ## Default namespace override { #default-namespace }

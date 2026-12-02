@@ -33,7 +33,7 @@ allowEntities: []
 networkPolicy:
   # -- Render the CiliumNetworkPolicies. Set false on a cluster without Cilium; the
   # cluster or pod runtime must then enforce egress and isolation. While false, the
-  # allow* values, `networks` and `networkIsolated` are rejected.
+  # allow* values, `networks`, `networkIsolated` and `egress` are rejected.
   enabled: true
 # -- Containers added, as written, to every service's pod beside the service and
 # CoreDNS containers, e.g. a relay a runtime needs in the pod. Each carries its own

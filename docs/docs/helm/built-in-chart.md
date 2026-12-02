@@ -230,6 +230,31 @@ allowEntities:
   - "world"
 ```
 
+### Services without internet access
+
+`allowDomains`, `allowCIDR` and `allowEntities` apply to every service of the release.
+A service that sets `egress: peers` takes none of them: its Pod reaches the release's
+other services and looks up names in its own namespace. A service it reaches that has
+internet access can still relay for it, so put it on a [network](#networks) that no
+service with internet access joins.
+
+```yaml
+services:
+  game:
+    image: ubuntu:24.04
+    ports:
+      - protocol: TCP
+        port: 8000
+    networks: [scored]
+    egress: peers
+  player:
+    image: ubuntu:24.04
+    networks: [scored]
+    egress: peers
+networks:
+  scored: {}
+```
+
 ## DNS
 
 The built-in Helm chart is designed to allow services to communicate with each other

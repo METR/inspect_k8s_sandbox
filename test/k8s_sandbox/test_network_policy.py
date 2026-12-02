@@ -24,6 +24,14 @@ async def sandbox_entities_world() -> AsyncGenerator[K8sSandboxEnvironment, None
         yield envs["default"]
 
 
+@pytest_asyncio.fixture(scope="module")
+async def sandbox_peers() -> AsyncGenerator[K8sSandboxEnvironment, None]:
+    async with install_sandbox_environments(
+        __file__, "netpol-peers-values.yaml"
+    ) as envs:
+        yield envs["default"]
+
+
 async def test_allowed_fqdn(sandbox: K8sSandboxEnvironment) -> None:
     result = await sandbox.exec(["curl", "-I", "https://google.com"], timeout=10)
 
@@ -94,3 +102,29 @@ async def test_pip_install(sandbox: K8sSandboxEnvironment) -> None:
     )
 
     assert result.stdout.strip() == "success"
+
+
+async def test_peers_egress_reaches_sibling(
+    sandbox_peers: K8sSandboxEnvironment,
+) -> None:
+    # egress: peers
+    result = await sandbox_peers.exec(["curl", "-I", "sibling:8080"], timeout=10)
+
+    assert result.returncode == 0, result
+
+
+async def test_peers_egress_blocks_entity(
+    sandbox_peers: K8sSandboxEnvironment,
+) -> None:
+    # egress: peers, beside another policy that allows the world
+    with pytest.raises(TimeoutError):
+        await sandbox_peers.exec(["curl", "-I", "1.1.1.1"], timeout=10)
+
+
+async def test_peers_egress_blocks_entity_dns_lookup(
+    sandbox_peers: K8sSandboxEnvironment,
+) -> None:
+    # egress: peers, beside allowEntities: ["world"]
+    result = await sandbox_peers.exec(["getent", "hosts", "yahoo.com"], timeout=10)
+
+    assert result.returncode == 2, result

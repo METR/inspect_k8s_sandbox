@@ -1,0 +1,40 @@
+services:
+  default:
+    egress: peers
+    resources:
+      limits:
+        memory: "128Mi"
+        cpu: "100m"
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+  sibling:
+    image: "python:3.12-bookworm"
+    command: ["python", "-m", "http.server", "8080"]
+    dnsRecord: true
+    readinessProbe:
+      httpGet:
+        path: /
+        port: 8080
+    resources:
+      limits:
+        memory: "128Mi"
+        cpu: "100m"
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+allowEntities:
+  - world
+additionalResources:
+  # Another policy that allows every pod of the release the world.
+  - apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      name: '{{ template "agentEnv.fullname" $ }}-allow-world'
+    spec:
+      endpointSelector:
+        matchLabels:
+          app.kubernetes.io/instance: "{{ .Release.Name }}"
+      egress:
+        - toEntities:
+            - world

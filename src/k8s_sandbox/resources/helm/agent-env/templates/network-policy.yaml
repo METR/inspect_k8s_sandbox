@@ -7,6 +7,7 @@
 {{- range $svcName, $svc := .Values.services }}
 {{- if $svc.networkIsolated }}{{ $unenforced = append $unenforced (printf "services.%s.networkIsolated" $svcName) }}{{ end }}
 {{- if $svc.networks }}{{ $unenforced = append $unenforced (printf "services.%s.networks" $svcName) }}{{ end }}
+{{- if $svc.egress }}{{ $unenforced = append $unenforced (printf "services.%s.egress" $svcName) }}{{ end }}
 {{- if include "agentEnv.egressProxy" (dict "root" $ "service" $svc) }}{{ $unenforced = append $unenforced (printf "the egress proxy services.%s names" $svcName) }}{{ end }}
 {{- range include "agentEnv.siblings" (dict "root" $ "name" $svcName) | fromJsonArray }}{{ if .named }}{{ $unenforced = append $unenforced (printf "which pods reach services.%s over vsock-egress (egressForwarderImage)" .service) }}{{ end }}{{ end }}
 {{- $own := default (dict) $svc.podAnnotations }}
@@ -18,11 +19,15 @@
 {{- else -}}
 {{- /* A pod that names an egress proxy takes the last policy of this file in place of sandbox-egress. */}}
 {{- $egressProxies := dict }}
+{{- /* A service with `egress: peers` takes sandbox-egress-peers in place of sandbox-egress. */}}
+{{- $peersOnly := list }}
 {{- range $svcName, $svc := .Values.services }}
 {{- with include "agentEnv.egressProxy" (dict "root" $ "service" $svc) }}
 {{- if $svc.networkIsolated }}{{ fail (printf "services.%s.networkIsolated denies the pod all egress, so it could not reach the egress proxy it names: unset one of the two" $svcName) }}{{ end }}
+{{- if $svc.egress }}{{ fail (printf "services.%s.egress is peers, so it could not reach the egress proxy it names: unset one of the two" $svcName) }}{{ end }}
 {{- $_ := set $egressProxies $svcName . }}
 {{- end }}
+{{- if $svc.egress }}{{ $peersOnly = append $peersOnly $svcName }}{{ end }}
 {{- end -}}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -50,7 +55,7 @@ spec:
       {{- /* A pod that additionalResources adds, as an egress proxy, is no service: it takes none of these grants. */}}
       - key: inspect/service
         operator: Exists
-      {{- with keys $egressProxies | sortAlpha }}
+      {{- with concat (keys $egressProxies) $peersOnly | sortAlpha }}
       - key: inspect/service
         operator: NotIn
         values: {{ toJson . }}
@@ -154,6 +159,57 @@ spec:
     - toCIDR:
       {{- include "agentEnv.toYaml" . | nindent 6 }}
     {{- end }}
+{{- with $peersOnly }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ template "agentEnv.fullname" $ -}}-sandbox-egress-peers
+  annotations:
+    {{- include "agentEnv.toYaml" $.Values.annotations | nindent 4 }}
+  labels:
+    {{- include "agentEnv.toYaml" $.Values.labels | nindent 4 }}
+spec:
+  description: |
+    Services with `egress: peers`: egress to the services of this sandbox and DNS
+    lookups of names in its namespace, and none of allowDomains, allowEntities or
+    allowCIDR. Egress to the world is denied.
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: {{ $.Release.Namespace | quote }}
+      {{- include "agentEnv.selectorLabels" $ | nindent 6 }}
+    matchExpressions:
+      - key: inspect/service
+        operator: In
+        values: {{ toJson . }}
+  egress:
+    - toEndpoints:
+      - matchLabels:
+          io.kubernetes.pod.namespace: kube-system
+          k8s-app: kube-dns
+      - matchLabels:
+          io.kubernetes.pod.namespace: kube-system
+          k8s-app: node-local-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*.{{ $.Release.Namespace }}.svc.cluster.local"
+    - toEndpoints:
+      - matchLabels:
+          io.kubernetes.pod.namespace: {{ $.Release.Namespace | quote }}
+          {{- include "agentEnv.selectorLabels" $ | nindent 10 }}
+        matchExpressions:
+          {{- /* Its services alone: a pod additionalResources adds, as an egress proxy, is a way out. */}}
+          - key: inspect/service
+            operator: Exists
+  {{- /* Connections to the world, whatever another policy that selects the pod allows. */}}
+  egressDeny:
+    - toEntities:
+        - world
+{{- end }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
