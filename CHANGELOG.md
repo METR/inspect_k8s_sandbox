@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `egress: peers`, for a service that must stay offline while it talks to its
+  siblings. Its Pod takes none of the release's `allowDomains`, `allowCIDR` and
+  `allowEntities`: it reaches only the release's other services, and looks up only names
+  in its namespace.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,
   such as an egress proxy, no longer gets the release's egress grants (`allowDomains`,
   `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's

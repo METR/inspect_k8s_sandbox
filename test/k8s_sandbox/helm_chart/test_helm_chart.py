@@ -1257,6 +1257,103 @@ def test_an_isolated_service_cannot_name_an_egress_proxy(
     assert "services.default.networkIsolated" in exc_info.value.stderr
 
 
+def test_a_service_with_peers_egress_takes_none_of_the_releases_grants(
+    chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
+) -> None:
+    # A pair kept to its peers, beside a granted service and one that names a proxy.
+    documents = _run_helm_template(
+        chart_dir,
+        test_resources_dir / "multiple-services-values.yaml",
+        "allowEntities[0]=world,allowDomains[0]=pypi.org,allowCIDR[0]=203.0.113.0/24,"
+        "egressForwarderImage=vsock-egress:1,services.proxied.image=nginx,"
+        "services.server.egress=peers,services.other.image=nginx,"
+        "services.other.egress=peers",
+        "services.proxied.podAnnotations.inspect-k8s-sandbox/egress-proxy="
+        "proxy.sandboxes.svc.cluster.local.:3128",
+        namespace="sandboxes",
+    )
+
+    policies = _get_documents(documents, "CiliumNetworkPolicy")
+    egress = {
+        service: [
+            policy
+            for policy in policies
+            if "egress" in policy["spec"] and _selects(policy, service)
+        ]
+        for service in ("default", "proxied", "server", "other")
+    }
+    # One egress policy each: a second one that selected `server` would add its grants.
+    assert {
+        service: [
+            policy["metadata"]["name"].removeprefix("agent-env-my-release-")
+            for policy in selecting
+        ]
+        for service, selecting in egress.items()
+    } == {
+        "default": ["sandbox-egress"],
+        "proxied": ["svc-proxied-egress-proxy"],
+        "server": ["sandbox-egress-peers"],
+        "other": ["sandbox-egress-peers"],
+    }
+    [granted], [peers] = egress["default"], egress["server"]
+    release = granted["spec"]["endpointSelector"]["matchLabels"]
+    # Within this release alone: other samples run services of the same name beside it.
+    assert peers["spec"]["endpointSelector"]["matchLabels"] == release
+    rules = peers["spec"]["egress"]
+    # None of the release's grants: no entity, domain or range.
+    assert {key for rule in rules for key in rule} == {"toEndpoints", "toPorts"}
+    # The resolvers of the policy it stands in for: a cluster may answer from either.
+    resolvers = [
+        [
+            rule["toEndpoints"]
+            for rule in policy["spec"]["egress"]
+            if any("dns" in port.get("rules", ()) for port in rule.get("toPorts", ()))
+        ]
+        for policy in (peers, granted)
+    ]
+    assert resolvers[0] == resolvers[1] != []
+    assert [
+        pattern
+        for rule in rules
+        for port in rule.get("toPorts", ())
+        for pattern in port["rules"]["dns"]
+    ] == [{"matchPattern": "*.sandboxes.svc.cluster.local"}]
+    # Past DNS, the release's services alone: its other pods include an egress proxy.
+    [[siblings]] = [rule["toEndpoints"] for rule in rules if "toPorts" not in rule]
+    assert siblings == {
+        "matchLabels": release,
+        "matchExpressions": [{"key": "inspect/service", "operator": "Exists"}],
+    }
+    # Whatever another policy that selects the pod allows it.
+    assert peers["spec"]["egressDeny"] == [{"toEntities": ["world"]}]
+
+
+def test_a_service_with_peers_egress_cannot_name_an_egress_proxy(
+    chart_dir: pathlib.Path,
+) -> None:
+    # Its own policy would let it reach the proxy, and through it the proxy's hosts.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(
+            chart_dir,
+            set_str="egressForwarderImage=vsock-egress:1,services.default.egress=peers",
+            set_string=f"services.default.podAnnotations.{_EGRESS_PROXY}",
+        )
+    assert "services.default.egress is peers" in exc_info.value.stderr
+
+
+def test_a_service_with_peers_egress_takes_its_policy_where_nothing_is_granted(
+    chart_dir: pathlib.Path,
+) -> None:
+    documents = _run_helm_template(chart_dir, set_str="services.default.egress=peers")
+
+    # Left out of sandbox-egress and given no policy, a pod has no egress policy at all.
+    assert [
+        policy["metadata"]["name"]
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, "default")
+    ] == ["agent-env-my-release-sandbox-egress-peers"]
+
+
 @pytest.mark.parametrize(
     ("annotations", "named_by"),
     [
@@ -1976,6 +2073,7 @@ def test_network_policy_disabled_renders_no_cilium_kinds(chart_dir: Path) -> Non
         ("networks.backend.driver=bridge", "networks"),
         ("services.default.networks[0]=backend", "services.default.networks"),
         ("services.default.networkIsolated=true", "services.default.networkIsolated"),
+        ("services.default.egress=peers", "services.default.egress"),
         # With no policy, only a Service's name bounds what the pod's node dials.
         (
             "egressForwarderImage=vsock-egress:1,services.default.podAnnotations."

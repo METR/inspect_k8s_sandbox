@@ -254,6 +254,9 @@
             "networkIsolated": {
               "type": "boolean"
             },
+            "egress": {
+              "enum": ["peers"]
+            },
             "initContainers": {
               "type": "array",
               "items": {
