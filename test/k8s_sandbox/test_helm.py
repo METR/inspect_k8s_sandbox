@@ -2284,6 +2284,17 @@ async def test_get_sandbox_pods_never_hands_over_a_terminated_pod(
     assert sandboxes["default"].info.name == "live"
 
 
+async def test_a_sandbox_keeps_where_its_pod_was_first_seen() -> None:
+    """A container found stopped under a command is reported without reading its pod."""
+    seen = dataclasses.replace(_pod(), node_name="node-1", runtime_class_name="kata")
+    release = Release(__file__, None, ValuesSource.none(), None)
+    release._ready_pods = [seen]
+
+    info = (await release.get_sandbox_pods())["default"].info
+
+    assert (info.node_name, info.runtime_class_name) == ("node-1", "kata")
+
+
 _parse_pod = snapshot._parse_pod  # pyright: ignore[reportPrivateUsage]
 
 

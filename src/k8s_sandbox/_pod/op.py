@@ -124,6 +124,9 @@ class PodInfo:
     uid: str
     initial_restart_count: int
     restarted_container_behavior: Literal["warn", "raise"]
+    node_name: str | None = None
+    """Its node when first seen, for a restart error raised without reading the pod."""
+    runtime_class_name: str | None = None
 
 
 class PodOperation(ABC):
@@ -258,6 +261,9 @@ def check_for_pod_restart(pod: PodInfo) -> None:
             container_name=status.name,
             restart_count=status.restart_count,
             last_reason=status.last_terminated_reason or "unknown",
+            last_exit_code=status.last_exit_code,
+            node_name=snapshot.node_name,
+            runtime_class_name=snapshot.runtime_class_name,
         )
     if not status.running and pod.restarted_container_behavior == "raise":
         # Stopped: an operation could reach its replacement before the count moves.
@@ -266,6 +272,9 @@ def check_for_pod_restart(pod: PodInfo) -> None:
             container_name=status.name,
             restart_count=status.restart_count + 1,
             last_reason=status.last_terminated_reason or "unknown",
+            last_exit_code=status.last_exit_code,
+            node_name=snapshot.node_name,
+            runtime_class_name=snapshot.runtime_class_name,
         )
 
 
