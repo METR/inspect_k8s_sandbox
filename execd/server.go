@@ -1025,21 +1025,32 @@ func (cl *call) sweep(pid int, as *syscall.Credential, status chan syscall.WaitS
 	defer syscall.Close(int(group))
 	defer func() { go cl.search(as, syscall.SIGKILL, nil) }() // off the exit's path: each read of an environment may wait behind its process's memory
 	// Continued with no lock held, and by the goroutine that closes group: its number is another's after.
-	for _, p := range slices.Backward(apart) { // a child first: its parent, ended before it, would leave it stopped to the kernel's SIGHUP for an orphaned group
-		select {
-		case <-up: // the grace is over: what is still stopped is killed so
-		default:
-			signalIf(as, p, reached[p], syscall.SIGCONT)
+	slices.Reverse(apart)                            // a child first: its parent, ended before it, would leave it stopped to the kernel's SIGHUP for an orphaned group
+	outOf := func(ps []int, number int) (in []int) { // continues by its id each that is out of the group of that number, and gives back the rest
+		for _, p := range ps {
+			select {
+			case <-up: // the grace is over: what is still stopped is killed so
+			default:
+				if f := stat(p); len(f) > 2 && f[2] == strconv.Itoa(number) {
+					in = append(in, p)
+				} else {
+					signalIf(as, p, reached[p], syscall.SIGCONT)
+				}
+			}
 		}
+		return in
 	}
+	in, number := outOf(apart, pid), pid      // what is in the command's group is left to the group's SIGCONT: one by its id ahead of that can undo the stop of a grace that is up, and has the kernel drop the group's for a child being started, born stopped
 	if !byPidfd(as, group, syscall.SIGCONT) { // no group was signalled so (before Linux 6.9; a command that left its group): by number, while that is its own
 		hook(&beforeNumber, false)
 		reaper.mu.Lock()
-		if reaper.waiting[pid] == status {
+		if number = 0; reaper.waiting[pid] == status {
+			number = pid
 			byNumber(as, pid, syscall.SIGCONT)
 		}
 		reaper.mu.Unlock()
 	}
+	outOf(in, number)  // what has left that group since, or is in one no SIGCONT went to
 	resume := func() { // as su and runuser, one stops itself at its child's stop: left so, it would sit out the grace
 		for p := range parents {
 			if f := stat(p); len(f) > 0 && f[0] == "T" {
