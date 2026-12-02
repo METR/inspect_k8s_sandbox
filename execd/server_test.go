@@ -1640,6 +1640,27 @@ func TestAKilledCommandsGroupIsContinuedThoughItsCommandEndsAtItsSigterm(t *test
 	said(t, frames, func(out string) bool { return strings.Contains(out, "x") })
 }
 
+// Regression: a kill continued by its id a process of the command's group that was no longer under the command, ahead of the group's SIGCONT: the kernel dropped the group's for one starting another, whose child was born stopped.
+func TestAKillContinuesWhatIsInTheCommandsGroupByTheGroupsSignal(t *testing.T) {
+	pidfdNoGroup.Store(1 << 30)   // the group's SIGCONT then goes by number, behind a hook
+	prctl(prSetChildSubreaper, 1) // as execd: what the command leaves is reaped here
+	t.Cleanup(func() { pidfdNoGroup.Store(0); prctl(prSetChildSubreaper, 0); beforeNumber.Store(nil) })
+	s, c, frames, _, first := ready(t, "", "sh", "-c", `( (while :; do :; done) & echo $!); sleep 600.75`)
+	left, _ := strconv.Atoi(strings.TrimSpace(first))
+	until(t, "the process was not left to execd", func() bool { f := stat(left); return len(f) > 1 && f[1] == strconv.Itoa(os.Getpid()) })
+	syscall.Kill(left, syscall.SIGSTOP) // stopped before its kill: the kill waits for a stop only where it sends one by an id
+	until(t, "the process did not stop", func() bool { f := stat(left); return len(f) > 0 && f[0] == "T" })
+	var state []string
+	look := func(bool) { state = stat(left) } // as the group's SIGCONT is about to go
+	beforeNumber.Store(&look)
+
+	s.dispatch(c, frame{kind: fKill, id: 80})
+
+	if exitStatus(t, frames); len(state) == 0 || state[0] != "T" {
+		t.Fatal("one of the command's group was continued ahead of the group's SIGCONT")
+	}
+}
+
 // Regression: where no pidfd signals a group, the timer at the grace's end no longer stopped the command itself: a busy one kept the sweep's kill from a processor.
 func TestAKilledCommandIsStoppedWhenItsGraceIsUpThoughNoPidfdSignalsItsGroup(t *testing.T) {
 	end := graced(t)
