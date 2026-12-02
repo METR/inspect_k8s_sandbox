@@ -255,7 +255,35 @@
               "type": "boolean"
             },
             "egress": {
-              "enum": ["peers"]
+              "anyOf": [
+                {
+                  "const": "none"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "allowDomains": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "allowEntities": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "allowCIDR": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
             },
             "initContainers": {
               "type": "array",

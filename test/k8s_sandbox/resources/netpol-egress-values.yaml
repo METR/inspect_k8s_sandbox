@@ -1,6 +1,19 @@
 services:
   default:
-    egress: peers
+    egress: none
+    resources:
+      limits:
+        memory: "128Mi"
+        cpu: "100m"
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+  listed:
+    image: "python:3.12-bookworm"
+    command: ["sleep", "infinity"]
+    egress:
+      allowDomains:
+        - "pypi.org"
     resources:
       limits:
         memory: "128Mi"
@@ -26,7 +39,7 @@ services:
 allowEntities:
   - world
 additionalResources:
-  # Another policy that allows every pod of the release the world.
+  # Another policy that allows the service with `egress: none` the world.
   - apiVersion: cilium.io/v2
     kind: CiliumNetworkPolicy
     metadata:
@@ -35,6 +48,7 @@ additionalResources:
       endpointSelector:
         matchLabels:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
+          inspect/service: default
       egress:
         - toEntities:
             - world

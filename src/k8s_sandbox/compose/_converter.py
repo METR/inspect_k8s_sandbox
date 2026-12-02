@@ -649,16 +649,35 @@ class _ServiceConverter:
 
         This is an escape hatch for expressing Kubernetes resources that the Docker
         Compose shortcuts (mem_limit/cpus/deploy.resources) cannot, most notably
-        request-only resources such as 'ephemeral-storage'. Currently only a
-        'resources' block is supported.
+        request-only resources such as 'ephemeral-storage', and the service's own
+        'egress', which Docker Compose has no key for.
         """
         if (resources := extensions.pop("resources", None)) is not None:
             self._merge_extension_resources(resources, result)
+        # A blank value too: dropped, the service would take the release's grants.
+        if "egress" in extensions:
+            result["egress"] = self._convert_egress(extensions.pop("egress"))
         if extensions:
             raise ComposeConverterError(
                 f"Unsupported key(s) in service 'x-inspect_k8s_sandbox': "
-                f"{set(extensions)}. Only 'resources' is supported. {self.context}"
+                f"{set(extensions)}. Only 'resources' and 'egress' are supported. "
+                f"{self.context}"
             )
+
+    def _convert_egress(self, src: Any) -> str | dict[str, Any]:
+        keys = {
+            "allow_domains": "allowDomains",
+            "allow_entities": "allowEntities",
+            "allow_cidr": "allowCIDR",
+        }
+        if src == "none":
+            return src
+        if not isinstance(src, dict) or src.keys() - keys.keys():
+            raise ComposeConverterError(
+                f"Invalid 'x-inspect_k8s_sandbox.egress': '{src}'. Expected 'none' or "
+                f"a mapping of {', '.join(keys)}. {self.context}"
+            )
+        return {keys[key]: value for key, value in src.items()}
 
     def _merge_extension_resources(self, src: Any, result: dict[str, Any]) -> None:
         """Deep-merge an extension 'resources' block into the built resources.

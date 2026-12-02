@@ -7,7 +7,7 @@
 {{- range $svcName, $svc := .Values.services }}
 {{- if $svc.networkIsolated }}{{ $unenforced = append $unenforced (printf "services.%s.networkIsolated" $svcName) }}{{ end }}
 {{- if $svc.networks }}{{ $unenforced = append $unenforced (printf "services.%s.networks" $svcName) }}{{ end }}
-{{- if $svc.egress }}{{ $unenforced = append $unenforced (printf "services.%s.egress" $svcName) }}{{ end }}
+{{- if hasKey $svc "egress" }}{{ $unenforced = append $unenforced (printf "services.%s.egress" $svcName) }}{{ end }}
 {{- if include "agentEnv.egressProxy" (dict "root" $ "service" $svc) }}{{ $unenforced = append $unenforced (printf "the egress proxy services.%s names" $svcName) }}{{ end }}
 {{- range include "agentEnv.siblings" (dict "root" $ "name" $svcName) | fromJsonArray }}{{ if .named }}{{ $unenforced = append $unenforced (printf "which pods reach services.%s over vsock-egress (egressForwarderImage)" .service) }}{{ end }}{{ end }}
 {{- $own := default (dict) $svc.podAnnotations }}
@@ -19,20 +19,25 @@
 {{- else -}}
 {{- /* A pod that names an egress proxy takes the last policy of this file in place of sandbox-egress. */}}
 {{- $egressProxies := dict }}
-{{- /* A service with `egress: peers` takes sandbox-egress-peers in place of sandbox-egress. */}}
-{{- $peersOnly := list }}
+{{- /* A service that sets `egress` takes a policy with its own grants in place of sandbox-egress: `none` names none. */}}
+{{- $ownGrants := dict }}
 {{- range $svcName, $svc := .Values.services }}
 {{- with include "agentEnv.egressProxy" (dict "root" $ "service" $svc) }}
 {{- if $svc.networkIsolated }}{{ fail (printf "services.%s.networkIsolated denies the pod all egress, so it could not reach the egress proxy it names: unset one of the two" $svcName) }}{{ end }}
-{{- if $svc.egress }}{{ fail (printf "services.%s.egress is peers, so it could not reach the egress proxy it names: unset one of the two" $svcName) }}{{ end }}
+{{- if hasKey $svc "egress" }}{{ fail (printf "services.%s.egress keeps the pod to its own grants, so it could not reach the egress proxy it names: unset one of the two" $svcName) }}{{ end }}
 {{- $_ := set $egressProxies $svcName . }}
 {{- end }}
-{{- if $svc.egress }}{{ $peersOnly = append $peersOnly $svcName }}{{ end }}
+{{- if hasKey $svc "egress" }}{{ $_ := set $ownGrants $svcName (ternary $svc.egress (dict) (kindIs "map" $svc.egress)) }}{{ end }}
 {{- end -}}
+{{- /* The release's grants first, under no service's name. */}}
+{{- range $service, $grants := merge (dict "" .Values) $ownGrants }}
+{{- if $service }}
+---
+{{- end }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ template "agentEnv.fullname" $ -}}-sandbox-egress
+  name: {{ template "agentEnv.fullname" $ }}-{{ if $service }}svc-{{ $service }}-egress{{ else }}sandbox-egress{{ end }}
   annotations:
     {{- include "agentEnv.toYaml" $.Values.annotations | nindent 4 }}
   labels:
@@ -47,141 +52,28 @@ spec:
     - services in this namespace,
     - allowDomains, or
     - allowEntities.
-  endpointSelector:
-    matchLabels:
-      io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
-      {{- include "agentEnv.selectorLabels" $ | nindent 6 }}
-    matchExpressions:
-      {{- /* A pod that additionalResources adds, as an egress proxy, is no service: it takes none of these grants. */}}
-      - key: inspect/service
-        operator: Exists
-      {{- with concat (keys $egressProxies) $peersOnly | sortAlpha }}
-      - key: inspect/service
-        operator: NotIn
-        values: {{ toJson . }}
-      {{- end }}
-  egress:
-    - toEndpoints:
-      - matchLabels:
-          io.kubernetes.pod.namespace: kube-system
-          k8s-app: kube-dns
-      - matchLabels:
-          io.kubernetes.pod.namespace: kube-system
-          k8s-app: node-local-dns
-      toPorts:
-        - ports:
-            - port: "53"
-              protocol: ANY
-          rules:
-            dns:
-              - matchPattern: "*.{{ .Release.Namespace }}.svc.cluster.local"
-              {{- range .Values.allowDomains }}
-              - matchPattern: {{ . | quote }}
-              {{- end }}
-              {{- if or (has "all" .Values.allowEntities) (has "world" .Values.allowEntities) }}
-              - matchPattern: "*"
-              {{- end }}
-    - toEndpoints:
-      - matchLabels:
-          io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
-          {{- include "agentEnv.selectorLabels" $ | nindent 10 }}
-    {{- if .Values.allowDomains }}
-    {{- /* Validate allowDomainsPorts before rendering: no identity-bypassing 80/443, scoped domains must be allowed. */}}
-    {{- range $p := .Values.allowDomainsPorts }}
-    {{- $proto := $p.protocol | default "ANY" | upper }}
-    {{- if and (or (eq (toString $p.port) "80") (eq (toString $p.port) "443")) (ne $proto "UDP") }}
-    {{- fail (printf "allowDomainsPorts: port %v protocol %s is not allowed -- TCP/ANY on 80/443 disables the SNI/Host identity check and re-opens the shared-CDN-IP bypass. Use protocol UDP on these ports (e.g. for QUIC/HTTP3), or choose a different port." $p.port $proto) }}
+    {{- if $service }}
+    For service "{{ $service }}", which sets `egress`: its own allowDomains, allowEntities
+    and allowCIDR in place of the release's, and of the sandbox's Pods its services alone.
+    Where it names none, egress to the world is denied.
     {{- end }}
-    {{- if and $p.domain (not (has $p.domain $.Values.allowDomains)) }}
-    {{- fail (printf "allowDomainsPorts: domain %q (port %v) must also appear in allowDomains" $p.domain $p.port) }}
-    {{- end }}
-    {{- end }}
-    - toFQDNs:
-    {{- range .Values.allowDomains }}
-      - matchPattern: {{ . | quote }}
-    {{- end }}
-      {{- if has "*" .Values.allowDomains }}
-      # allowDomains includes "*" (allow all): identity enforcement is moot and
-      # serverNames has no allow-all form, so all resolved IPs are permitted.
-      {{- else }}
-      # Enforce the request identity on the pinned IPs (TLS SNI on 443, HTTP Host
-      # on 80) so a pinned IP cannot be reused to reach a different host. Host is a
-      # case-insensitive anchored regex built from the glob. Wildcard SNI (443)
-      # requires Cilium >= 1.18.
-      toPorts:
-        - ports:
-            - port: "443"
-              protocol: TCP
-          serverNames:
-          {{- range .Values.allowDomains }}
-            - {{ . | quote }}
-          {{- end }}
-        - ports:
-            - port: "80"
-              protocol: TCP
-          rules:
-            http:
-            {{- range .Values.allowDomains }}
-              - host: {{ printf "(?i)^%s(:[0-9]+)?$" (. | replace "." "[.]" | replace "*" "[^.]+") | quote }}
-            {{- end }}
-        {{- /* Extra ports without a domain apply to every allowDomains IP (IP-pinned, no identity check). */}}
-        {{- $hasUnscoped := false }}
-        {{- range .Values.allowDomainsPorts }}
-        {{- if not .domain }}{{ $hasUnscoped = true }}{{ end }}
-        {{- end }}
-        {{- if $hasUnscoped }}
-        - ports:
-          {{- range .Values.allowDomainsPorts }}
-          {{- if not .domain }}
-            - port: {{ .port | quote }}
-              protocol: {{ .protocol | default "ANY" | upper | quote }}
-          {{- end }}
-          {{- end }}
-        {{- end }}
-      {{- end }}
-    {{- /* Extra ports with a domain are scoped to that domain only, via their own rule. */}}
-    {{- range $p := .Values.allowDomainsPorts }}
-    {{- if $p.domain }}
-    - toFQDNs:
-      - matchPattern: {{ $p.domain | quote }}
-      toPorts:
-        - ports:
-            - port: {{ $p.port | quote }}
-              protocol: {{ $p.protocol | default "ANY" | upper | quote }}
-    {{- end }}
-    {{- end }}
-    {{- end }}
-    {{- with .Values.allowEntities }}
-    - toEntities:
-      {{- include "agentEnv.toYaml" . | nindent 6 }}
-    {{- end }}
-    {{- with .Values.allowCIDR }}
-    - toCIDR:
-      {{- include "agentEnv.toYaml" . | nindent 6 }}
-    {{- end }}
-{{- with $peersOnly }}
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: {{ template "agentEnv.fullname" $ -}}-sandbox-egress-peers
-  annotations:
-    {{- include "agentEnv.toYaml" $.Values.annotations | nindent 4 }}
-  labels:
-    {{- include "agentEnv.toYaml" $.Values.labels | nindent 4 }}
-spec:
-  description: |
-    Services with `egress: peers`: egress to the services of this sandbox and DNS
-    lookups of names in its namespace, and none of allowDomains, allowEntities or
-    allowCIDR. Egress to the world is denied.
   endpointSelector:
     matchLabels:
       io.kubernetes.pod.namespace: {{ $.Release.Namespace | quote }}
       {{- include "agentEnv.selectorLabels" $ | nindent 6 }}
+    {{- if $service }}
+      inspect/service: {{ $service | quote }}
+    {{- else }}
     matchExpressions:
+      {{- /* A pod that additionalResources adds, as an egress proxy, is no service: it takes none of these grants. */}}
       - key: inspect/service
-        operator: In
+        operator: Exists
+      {{- with concat (keys $egressProxies) (keys $ownGrants) | sortAlpha }}
+      - key: inspect/service
+        operator: NotIn
         values: {{ toJson . }}
+      {{- end }}
+    {{- end }}
   egress:
     - toEndpoints:
       - matchLabels:
@@ -197,18 +89,102 @@ spec:
           rules:
             dns:
               - matchPattern: "*.{{ $.Release.Namespace }}.svc.cluster.local"
+              {{- range $grants.allowDomains }}
+              - matchPattern: {{ . | quote }}
+              {{- end }}
+              {{- if or (has "all" $grants.allowEntities) (has "world" $grants.allowEntities) }}
+              - matchPattern: "*"
+              {{- end }}
     - toEndpoints:
       - matchLabels:
           io.kubernetes.pod.namespace: {{ $.Release.Namespace | quote }}
           {{- include "agentEnv.selectorLabels" $ | nindent 10 }}
+        {{- if $service }}
         matchExpressions:
           {{- /* Its services alone: a pod additionalResources adds, as an egress proxy, is a way out. */}}
           - key: inspect/service
             operator: Exists
+        {{- end }}
+    {{- if $grants.allowDomains }}
+    {{- /* Validate allowDomainsPorts before rendering: no identity-bypassing 80/443, scoped domains must be allowed. */}}
+    {{- range $p := $grants.allowDomainsPorts }}
+    {{- $proto := $p.protocol | default "ANY" | upper }}
+    {{- if and (or (eq (toString $p.port) "80") (eq (toString $p.port) "443")) (ne $proto "UDP") }}
+    {{- fail (printf "allowDomainsPorts: port %v protocol %s is not allowed -- TCP/ANY on 80/443 disables the SNI/Host identity check and re-opens the shared-CDN-IP bypass. Use protocol UDP on these ports (e.g. for QUIC/HTTP3), or choose a different port." $p.port $proto) }}
+    {{- end }}
+    {{- if and $p.domain (not (has $p.domain $grants.allowDomains)) }}
+    {{- fail (printf "allowDomainsPorts: domain %q (port %v) must also appear in allowDomains" $p.domain $p.port) }}
+    {{- end }}
+    {{- end }}
+    - toFQDNs:
+    {{- range $grants.allowDomains }}
+      - matchPattern: {{ . | quote }}
+    {{- end }}
+      {{- if has "*" $grants.allowDomains }}
+      # allowDomains includes "*" (allow all): identity enforcement is moot and
+      # serverNames has no allow-all form, so all resolved IPs are permitted.
+      {{- else }}
+      # Enforce the request identity on the pinned IPs (TLS SNI on 443, HTTP Host
+      # on 80) so a pinned IP cannot be reused to reach a different host. Host is a
+      # case-insensitive anchored regex built from the glob. Wildcard SNI (443)
+      # requires Cilium >= 1.18.
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+          serverNames:
+          {{- range $grants.allowDomains }}
+            - {{ . | quote }}
+          {{- end }}
+        - ports:
+            - port: "80"
+              protocol: TCP
+          rules:
+            http:
+            {{- range $grants.allowDomains }}
+              - host: {{ printf "(?i)^%s(:[0-9]+)?$" (. | replace "." "[.]" | replace "*" "[^.]+") | quote }}
+            {{- end }}
+        {{- /* Extra ports without a domain apply to every allowDomains IP (IP-pinned, no identity check). */}}
+        {{- $hasUnscoped := false }}
+        {{- range $grants.allowDomainsPorts }}
+        {{- if not .domain }}{{ $hasUnscoped = true }}{{ end }}
+        {{- end }}
+        {{- if $hasUnscoped }}
+        - ports:
+          {{- range $grants.allowDomainsPorts }}
+          {{- if not .domain }}
+            - port: {{ .port | quote }}
+              protocol: {{ .protocol | default "ANY" | upper | quote }}
+          {{- end }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+    {{- /* Extra ports with a domain are scoped to that domain only, via their own rule. */}}
+    {{- range $p := $grants.allowDomainsPorts }}
+    {{- if $p.domain }}
+    - toFQDNs:
+      - matchPattern: {{ $p.domain | quote }}
+      toPorts:
+        - ports:
+            - port: {{ $p.port | quote }}
+              protocol: {{ $p.protocol | default "ANY" | upper | quote }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- with $grants.allowEntities }}
+    - toEntities:
+      {{- include "agentEnv.toYaml" . | nindent 6 }}
+    {{- end }}
+    {{- with $grants.allowCIDR }}
+    - toCIDR:
+      {{- include "agentEnv.toYaml" . | nindent 6 }}
+    {{- end }}
+  {{- if and $service (not (or $grants.allowDomains $grants.allowEntities $grants.allowCIDR)) }}
   {{- /* Connections to the world, whatever another policy that selects the pod allows. */}}
   egressDeny:
     - toEntities:
         - world
+  {{- end }}
 {{- end }}
 ---
 apiVersion: cilium.io/v2
