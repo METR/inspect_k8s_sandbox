@@ -133,7 +133,8 @@ spec:
             - port: "443"
               protocol: TCP
           serverNames:
-          {{- range $grants.allowDomains }}
+          {{- /* A set to the API server, which refuses a name that repeats. */}}
+          {{- range $grants.allowDomains | uniq }}
             - {{ . | quote }}
           {{- end }}
         - ports:

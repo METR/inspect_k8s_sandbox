@@ -2325,6 +2325,24 @@ def test_allow_domains_egress_enforces_identity_on_pinned_ips(
     ]
 
 
+def test_a_domain_that_repeats_is_one_tls_server_name(
+    chart_dir: pathlib.Path,
+) -> None:
+    documents = _run_helm_template(
+        chart_dir,
+        set_str="allowDomains[0]=pypi.org,allowDomains[1]=pypi.org,"
+        "services.default.egress.allowDomains[0]=a.com,"
+        "services.default.egress.allowDomains[1]=a.com",
+    )
+
+    # The API server reads the names as a set: one named twice, it refuses the policy.
+    assert {
+        policy["metadata"]["name"].removeprefix("agent-env-my-release-"): names
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        for names in _values_at(policy, "serverNames")
+    } == {"sandbox-egress": ["pypi.org"], "svc-default-egress": ["a.com"]}
+
+
 def test_allow_domains_ports_opens_extra_ports_ip_pinned(
     chart_dir: Path, test_resources_dir: Path
 ) -> None:
