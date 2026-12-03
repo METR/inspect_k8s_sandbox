@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add a per-service `egress`, for a service whose internet access differs from the
+  release's. With `egress: none` its Pod reaches only the release's other services and
+  looks up only names in its namespace; with a mapping of `allowDomains`,
+  `allowEntities` and `allowCIDR` it also takes those, and none of the release's. In a
+  compose file, set it in the service's `x-inspect_k8s_sandbox` extension (alias
+  `x-k8s`), with `allow_domains`, `allow_entities` and `allow_cidr`.
+- Fix the install failing with `Duplicate value` when `allowDomains` names a domain
+  twice.
+- `ComposeConverterError`, raised for a compose file that cannot be converted, is now a
+  `ValueError`.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,
   such as an egress proxy, no longer gets the release's egress grants (`allowDomains`,
   `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's

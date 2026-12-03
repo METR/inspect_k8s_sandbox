@@ -1257,6 +1257,242 @@ def test_an_isolated_service_cannot_name_an_egress_proxy(
     assert "services.default.networkIsolated" in exc_info.value.stderr
 
 
+def test_a_service_with_egress_none_takes_none_of_the_releases_grants(
+    chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
+) -> None:
+    # A pair with `egress: none`, beside a granted service and one that names a proxy.
+    documents = _run_helm_template(
+        chart_dir,
+        test_resources_dir / "multiple-services-values.yaml",
+        "allowEntities[0]=world,allowDomains[0]=pypi.org,allowCIDR[0]=203.0.113.0/24,"
+        "egressForwarderImage=vsock-egress:1,services.proxied.image=nginx,"
+        "services.server.egress=none,services.other.image=nginx,"
+        "services.other.egress=none",
+        "services.proxied.podAnnotations.inspect-k8s-sandbox/egress-proxy="
+        "proxy.sandboxes.svc.cluster.local.:3128",
+        namespace="sandboxes",
+    )
+
+    policies = _get_documents(documents, "CiliumNetworkPolicy")
+    egress = {
+        service: [
+            policy
+            for policy in policies
+            if "egress" in policy["spec"] and _selects(policy, service)
+        ]
+        for service in ("default", "proxied", "server", "other")
+    }
+    # One egress policy each: a second one that selected `server` would add its grants.
+    assert {
+        service: [
+            policy["metadata"]["name"].removeprefix("agent-env-my-release-")
+            for policy in selecting
+        ]
+        for service, selecting in egress.items()
+    } == {
+        "default": ["sandbox-egress"],
+        "proxied": ["svc-proxied-egress-proxy"],
+        "server": ["svc-server-egress"],
+        "other": ["svc-other-egress"],
+    }
+    [granted], [own] = egress["default"], egress["server"]
+    release = granted["spec"]["endpointSelector"]["matchLabels"]
+    # Within this release alone: other samples run services of the same name beside it.
+    assert own["spec"]["endpointSelector"] == {
+        "matchLabels": release | {"inspect/service": "server"}
+    }
+    rules = own["spec"]["egress"]
+    # None of the release's grants: no entity, domain or range.
+    assert {key for rule in rules for key in rule} == {"toEndpoints", "toPorts"}
+    assert [
+        pattern
+        for rule in rules
+        for port in rule.get("toPorts", ())
+        for pattern in port["rules"]["dns"]
+    ] == [{"matchPattern": "*.sandboxes.svc.cluster.local"}]
+    # Past DNS, the release's services alone: its other pods include an egress proxy.
+    [[siblings]] = [rule["toEndpoints"] for rule in rules if "toPorts" not in rule]
+    assert siblings == {
+        "matchLabels": release,
+        "matchExpressions": [{"key": "inspect/service", "operator": "Exists"}],
+    }
+    # Whatever another policy that selects the pod allows it.
+    assert own["spec"]["egressDeny"] == [{"toEntities": ["world"]}]
+
+
+def test_a_service_with_its_own_egress_list_takes_it_in_place_of_the_releases(
+    chart_dir: pathlib.Path,
+) -> None:
+    documents = _run_helm_template(
+        chart_dir,
+        set_str="allowEntities[0]=world,allowDomains[0]=pypi.org,"
+        "allowCIDR[0]=203.0.113.0/24,allowDomainsPorts[0].port=22,"
+        "services.default.egress.allowDomains[0]=*.example.com,"
+        "services.default.egress.allowEntities[0]=kube-apiserver,"
+        "services.default.egress.allowCIDR[0]=198.51.100.0/24",
+        namespace="sandboxes",
+    )
+
+    # One egress policy: sandbox-egress beside it would add the release's grants.
+    [own] = [
+        policy
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, "default")
+    ]
+    rules = own["spec"]["egress"]
+    assert [
+        pattern
+        for rule in rules
+        for port in rule.get("toPorts", ())
+        for pattern in port.get("rules", {}).get("dns", ())
+    ] == [
+        {"matchPattern": "*.sandboxes.svc.cluster.local"},
+        {"matchPattern": "*.example.com"},
+    ]
+    # Its own alone: the name on 443 and 80, where the request has to name it.
+    assert [rule for rule in rules if "toEndpoints" not in rule] == [
+        {
+            "toFQDNs": [{"matchPattern": "*.example.com"}],
+            "toPorts": [
+                {
+                    "ports": [{"port": "443", "protocol": "TCP"}],
+                    "serverNames": ["*.example.com"],
+                },
+                {
+                    "ports": [{"port": "80", "protocol": "TCP"}],
+                    "rules": {
+                        "http": [{"host": "(?i)^[^.]+[.]example[.]com(:[0-9]+)?$"}]
+                    },
+                },
+            ],
+        },
+        {"toEntities": ["kube-apiserver"]},
+        {"toCIDR": ["198.51.100.0/24"]},
+    ]
+    # A deny of the world would take its own range and name with it.
+    assert "egressDeny" not in own["spec"]
+
+
+@pytest.mark.parametrize(
+    ("egress", "grant", "lookups"),
+    [
+        ("allowEntities[0]=world", {"toEntities": ["world"]}, ["*"]),
+        ("allowCIDR[0]=198.51.100.0/24", {"toCIDR": ["198.51.100.0/24"]}, []),
+    ],
+    ids=["the world", "a range"],
+)
+def test_a_service_that_lists_one_kind_of_grant_takes_it(
+    chart_dir: pathlib.Path, egress: str, grant: dict[str, Any], lookups: list[str]
+) -> None:
+    documents = _run_helm_template(
+        chart_dir, set_str=f"services.default.egress.{egress}", namespace="sandboxes"
+    )
+
+    [own] = [
+        policy
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, "default")
+    ]
+    rules = own["spec"]["egress"]
+    assert [rule for rule in rules if "toEndpoints" not in rule] == [grant]
+    # The world is every name: without the lookups, no program would find an address.
+    assert [
+        pattern["matchPattern"]
+        for rule in rules
+        for port in rule.get("toPorts", ())
+        for pattern in port["rules"]["dns"]
+    ] == ["*.sandboxes.svc.cluster.local", *lookups]
+    # A deny of the world would take the grant with it.
+    assert "egressDeny" not in own["spec"]
+
+
+@pytest.mark.parametrize(
+    "egress", [{}, {"allowDomains": []}], ids=["no list", "an empty list"]
+)
+def test_a_service_whose_egress_names_nothing_takes_no_grant(
+    chart_dir: pathlib.Path, tmp_path: pathlib.Path, egress: dict[str, Any]
+) -> None:
+    values = tmp_path / "values.yaml"
+    values.write_text(
+        yaml.safe_dump(
+            {"allowEntities": ["world"], "services": {"default": {"egress": egress}}}
+        )
+    )
+
+    documents = _run_helm_template(chart_dir, values)
+
+    # Read as unset, the service would take the release's grants.
+    [own] = [
+        policy
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, "default")
+    ]
+    assert own["metadata"]["name"] == "agent-env-my-release-svc-default-egress"
+    assert own["spec"]["egressDeny"] == [{"toEntities": ["world"]}]
+
+
+@pytest.mark.parametrize(
+    "egress",
+    ["services.default.egress=none", "services.default.egress.allowDomains[0]=a.com"],
+    ids=["none", "a list"],
+)
+def test_a_service_with_its_own_egress_cannot_name_an_egress_proxy(
+    chart_dir: pathlib.Path, egress: str
+) -> None:
+    # The proxy's policy beside its own would let it reach the proxy's hosts.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(
+            chart_dir,
+            set_str=f"egressForwarderImage=vsock-egress:1,{egress}",
+            set_string=f"services.default.podAnnotations.{_EGRESS_PROXY}",
+        )
+    assert "services.default.egress keeps the pod" in exc_info.value.stderr
+
+
+def test_a_service_on_no_network_cannot_list_its_own_egress(
+    chart_dir: pathlib.Path,
+) -> None:
+    isolated = "services.default.networkIsolated=true,services.default.egress"
+    # Installed, the deny of all egress wins, and the pod reaches nothing it lists.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(chart_dir, set_str=f"{isolated}.allowDomains[0]=pypi.org")
+    assert "could not reach what its egress lists" in exc_info.value.stderr
+
+    # `none` lists nothing for the deny to contradict.
+    _run_helm_template(chart_dir, set_str=f"{isolated}=none")
+
+
+def test_a_service_with_egress_none_takes_its_policy_where_nothing_is_granted(
+    chart_dir: pathlib.Path,
+) -> None:
+    documents = _run_helm_template(chart_dir, set_str="services.default.egress=none")
+
+    # Left out of sandbox-egress and given no policy, a pod has no egress policy at all.
+    assert [
+        policy["metadata"]["name"]
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, "default")
+    ] == ["agent-env-my-release-svc-default-egress"]
+
+
+@pytest.mark.parametrize(
+    "egress",
+    [
+        "services.default.egress=internet",
+        "services.default.egress[0]=pypi.org",
+        "services.default.egress.allowDomainsPorts[0].port=22",
+    ],
+    ids=["another word", "a bare list", "a key of the release's alone"],
+)
+def test_an_egress_the_chart_cannot_read_is_refused(
+    chart_dir: pathlib.Path, egress: str
+) -> None:
+    # Rendered, each would be `none`: the template reads a list off a mapping alone.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(chart_dir, set_str=egress)
+    assert "values don't meet the specifications of the schema" in exc_info.value.stderr
+
+
 @pytest.mark.parametrize(
     ("annotations", "named_by"),
     [
@@ -1976,6 +2212,8 @@ def test_network_policy_disabled_renders_no_cilium_kinds(chart_dir: Path) -> Non
         ("networks.backend.driver=bridge", "networks"),
         ("services.default.networks[0]=backend", "services.default.networks"),
         ("services.default.networkIsolated=true", "services.default.networkIsolated"),
+        ("services.default.egress=none", "services.default.egress"),
+        ("services.default.egress.allowCIDR[0]=10.0.0.0/8", "services.default.egress"),
         # With no policy, only a Service's name bounds what the pod's node dials.
         (
             "egressForwarderImage=vsock-egress:1,services.default.podAnnotations."
@@ -2098,6 +2336,24 @@ def test_allow_domains_egress_enforces_identity_on_pinned_ips(
         "(?i)^pypi[.]org(:[0-9]+)?$",
         "(?i)^[^.]+[.]debian[.]org(:[0-9]+)?$",
     ]
+
+
+def test_a_domain_that_repeats_is_one_tls_server_name(
+    chart_dir: pathlib.Path,
+) -> None:
+    documents = _run_helm_template(
+        chart_dir,
+        set_str="allowDomains[0]=pypi.org,allowDomains[1]=pypi.org,"
+        "services.default.egress.allowDomains[0]=a.com,"
+        "services.default.egress.allowDomains[1]=a.com",
+    )
+
+    # The API server reads the names as a set: one named twice, it refuses the policy.
+    assert {
+        policy["metadata"]["name"].removeprefix("agent-env-my-release-"): names
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        for names in _values_at(policy, "serverNames")
+    } == {"sandbox-egress": ["pypi.org"], "svc-default-egress": ["a.com"]}
 
 
 def test_allow_domains_ports_opens_extra_ports_ip_pinned(

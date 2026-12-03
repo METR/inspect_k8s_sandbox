@@ -126,6 +126,32 @@ x-inspect_k8s_sandbox:
     - world
 ```
 
+These apply to every service. To give one service its own access in their place, set
+`egress` in that service's `x-inspect_k8s_sandbox` extension: `none`, or a mapping of
+`allow_domains`, `allow_entities` and `allow_cidr`. See
+[Egress per service](built-in-chart.md#egress-per-service).
+
+```yaml
+services:
+  agent:
+    image: ubuntu
+  builder:
+    image: ubuntu
+    command: sleep infinity
+    x-inspect_k8s_sandbox:
+      egress:
+        allow_domains:
+          - pypi.org
+  scorer:
+    image: ubuntu
+    command: sleep infinity
+    x-inspect_k8s_sandbox:
+      egress: none
+x-inspect_k8s_sandbox:
+  allow_entities:
+    - world
+```
+
 ## Service Accounts
 
 Use the top-level `x-inspect_k8s_sandbox` extension to select a ServiceAccount and

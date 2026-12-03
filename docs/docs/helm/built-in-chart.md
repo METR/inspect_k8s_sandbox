@@ -225,6 +225,62 @@ allowEntities:
   - "world"
 ```
 
+### Egress per service
+
+`allowDomains`, `allowCIDR` and `allowEntities` apply to every service of the release,
+unless the service sets `egress`. Such a service takes none of the release's three:
+
+- `egress: none` leaves its Pod the release's other services and lookups of names in
+  its own namespace. A blank `egress:` is not `none`: the chart refuses it, and under a
+  Helm that drops blank values the service takes the release's grants.
+- `egress` as a mapping of `allowDomains`, `allowCIDR` and `allowEntities` adds what it
+  lists, each key working as the release's key of that name does. `allowDomainsPorts`
+  opens no port to a service's own domains. A mapping that lists nothing works as
+  `none`, but in a later values file it clears no list of an earlier one, as Helm merges
+  mappings: write `none` there.
+
+A service it reaches that has more internet access can still relay for it, so put it on
+a [network](#networks) that no such service joins. Policies outside the chart still
+apply: Cilium allow rules add up, so one that lets the Pod look up any name or reach
+other cluster services opens those again.
+
+```yaml
+allowEntities:
+  - "world"
+services:
+  builder:
+    image: ubuntu:24.04
+    command:
+      - sh
+      - -c
+      - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
+    egress:
+      allowDomains:
+        - "pypi.org"
+        - "files.pythonhosted.org"
+  game:
+    image: ubuntu:24.04
+    command:
+      - sh
+      - -c
+      - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
+    ports:
+      - protocol: TCP
+        port: 8000
+    networks: [scored]
+    egress: none
+  player:
+    image: ubuntu:24.04
+    command:
+      - sh
+      - -c
+      - "trap '' HUP INT QUIT TERM; while true; do sleep 3600 & wait; done"
+    networks: [scored]
+    egress: none
+networks:
+  scored: {}
+```
+
 ## DNS
 
 The built-in Helm chart is designed to allow services to communicate with each other

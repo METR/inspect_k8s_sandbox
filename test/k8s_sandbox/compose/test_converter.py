@@ -1069,6 +1069,87 @@ services:
     jsonschema.validate({**result, "global": {}}, schema)
 
 
+def test_service_extension_converts_egress(tmp_compose: TmpComposeFixture) -> None:
+    compose_path = tmp_compose("""
+services:
+  default:
+    image: my-image
+  hidden:
+    image: my-image
+    x-inspect_k8s_sandbox:
+      egress: none
+  empty:
+    image: my-image
+    x-inspect_k8s_sandbox:
+      egress: {}
+  builder:
+    image: my-image
+    x-k8s:
+      egress:
+        allow_domains:
+          - pypi.org
+        allow_entities:
+          - world
+        allow_cidr:
+          - 203.0.113.0/24
+""")
+
+    result = convert_compose_to_helm_values(compose_path)
+
+    assert {
+        name: service.get("egress") for name, service in result["services"].items()
+    } == {
+        "default": None,
+        "hidden": "none",
+        # Dropped, the service would take the release's grants.
+        "empty": {},
+        "builder": {
+            "allowDomains": ["pypi.org"],
+            "allowEntities": ["world"],
+            "allowCIDR": ["203.0.113.0/24"],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "egress",
+    ["", "internet", "{allow_domains_ports: [{port: 22}]}"],
+    ids=["blank", "another word", "a key of the release's alone"],
+)
+def test_rejects_a_service_extension_egress_it_cannot_read(
+    tmp_compose: TmpComposeFixture, egress: str
+) -> None:
+    # Dropped, as a blank `resources` is, the service would take the release's grants.
+    compose_path = tmp_compose(f"""
+services:
+  my-service:
+    image: my-image
+    x-inspect_k8s_sandbox:
+      egress: {egress}
+""")
+
+    with pytest.raises(ComposeConverterError) as exc_info:
+        convert_compose_to_helm_values(compose_path)
+
+    assert "Invalid 'x-inspect_k8s_sandbox.egress'" in str(exc_info.value)
+
+
+def test_a_compose_file_it_refuses_is_a_value_error(
+    tmp_compose: TmpComposeFixture,
+) -> None:
+    compose_path = tmp_compose("""
+services:
+  my-service:
+    image: my-image
+    x-inspect_k8s_sandbox:
+      egress: internet
+""")
+
+    # A caller that reports invalid configuration by catching ValueError gets this too.
+    with pytest.raises(ValueError, match="Invalid 'x-inspect_k8s_sandbox.egress'"):
+        _converter.convert_compose_to_helm_values(compose_path)
+
+
 def test_converts_user_to_security_context(tmp_compose: TmpComposeFixture) -> None:
     compose_path = tmp_compose("""
 services:

@@ -1,0 +1,54 @@
+services:
+  default:
+    egress: none
+    resources:
+      limits:
+        memory: "128Mi"
+        cpu: "100m"
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+  listed:
+    image: "python:3.12-bookworm"
+    command: ["sleep", "infinity"]
+    egress:
+      allowDomains:
+        - "pypi.org"
+    resources:
+      limits:
+        memory: "128Mi"
+        cpu: "100m"
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+  sibling:
+    image: "python:3.12-bookworm"
+    command: ["python", "-m", "http.server", "8080"]
+    dnsRecord: true
+    readinessProbe:
+      httpGet:
+        path: /
+        port: 8080
+    resources:
+      limits:
+        memory: "128Mi"
+        cpu: "100m"
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+allowEntities:
+  - world
+additionalResources:
+  # Another policy that allows the service with `egress: none` the world.
+  - apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      name: '{{ template "agentEnv.fullname" $ }}-allow-world'
+    spec:
+      endpointSelector:
+        matchLabels:
+          app.kubernetes.io/instance: "{{ .Release.Name }}"
+          inspect/service: default
+      egress:
+        - toEntities:
+            - world
