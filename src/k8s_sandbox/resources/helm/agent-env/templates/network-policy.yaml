@@ -28,6 +28,7 @@
 {{- $_ := set $egressProxies $svcName . }}
 {{- end }}
 {{- if hasKey $svc "egress" }}{{ $_ := set $ownGrants $svcName (ternary $svc.egress (dict) (kindIs "map" $svc.egress)) }}{{ end }}
+{{- with get $ownGrants $svcName }}{{ if and $svc.networkIsolated (or .allowDomains .allowEntities .allowCIDR) }}{{ fail (printf "services.%s.networkIsolated denies the pod all egress, so it could not reach what its egress lists: unset one of the two" $svcName) }}{{ end }}{{ end }}
 {{- end -}}
 {{- /* The release's grants first, under no service's name. */}}
 {{- range $service, $grants := merge (dict "" .Values) $ownGrants }}
