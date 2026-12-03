@@ -1260,8 +1260,7 @@ def test_an_isolated_service_cannot_name_an_egress_proxy(
 def test_a_service_with_egress_none_takes_none_of_the_releases_grants(
     chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
 ) -> None:
-    # A pair kept to the release's services, beside a granted service and one that
-    # names a proxy.
+    # A pair with `egress: none`, beside a granted service and one that names a proxy.
     documents = _run_helm_template(
         chart_dir,
         test_resources_dir / "multiple-services-values.yaml",
@@ -1329,6 +1328,7 @@ def test_a_service_with_its_own_egress_list_takes_it_in_place_of_the_releases(
         set_str="allowEntities[0]=world,allowDomains[0]=pypi.org,"
         "allowCIDR[0]=203.0.113.0/24,allowDomainsPorts[0].port=22,"
         "services.default.egress.allowDomains[0]=*.example.com,"
+        "services.default.egress.allowEntities[0]=kube-apiserver,"
         "services.default.egress.allowCIDR[0]=198.51.100.0/24",
         namespace="sandboxes",
     )
@@ -1349,8 +1349,7 @@ def test_a_service_with_its_own_egress_list_takes_it_in_place_of_the_releases(
         {"matchPattern": "*.sandboxes.svc.cluster.local"},
         {"matchPattern": "*.example.com"},
     ]
-    # Its own name and range alone, the name on the terms a name of the release has:
-    # ports 443 and 80, where the request has to name it.
+    # Its own alone: the name on 443 and 80, where the request has to name it.
     assert [rule for rule in rules if "toEndpoints" not in rule] == [
         {
             "toFQDNs": [{"matchPattern": "*.example.com"}],
@@ -1367,9 +1366,43 @@ def test_a_service_with_its_own_egress_list_takes_it_in_place_of_the_releases(
                 },
             ],
         },
+        {"toEntities": ["kube-apiserver"]},
         {"toCIDR": ["198.51.100.0/24"]},
     ]
     # A deny of the world would take its own range and name with it.
+    assert "egressDeny" not in own["spec"]
+
+
+@pytest.mark.parametrize(
+    ("egress", "grant", "lookups"),
+    [
+        ("allowEntities[0]=world", {"toEntities": ["world"]}, ["*"]),
+        ("allowCIDR[0]=198.51.100.0/24", {"toCIDR": ["198.51.100.0/24"]}, []),
+    ],
+    ids=["the world", "a range"],
+)
+def test_a_service_that_lists_one_kind_of_grant_takes_it(
+    chart_dir: pathlib.Path, egress: str, grant: dict[str, Any], lookups: list[str]
+) -> None:
+    documents = _run_helm_template(
+        chart_dir, set_str=f"services.default.egress.{egress}", namespace="sandboxes"
+    )
+
+    [own] = [
+        policy
+        for policy in _get_documents(documents, "CiliumNetworkPolicy")
+        if "egress" in policy["spec"] and _selects(policy, "default")
+    ]
+    rules = own["spec"]["egress"]
+    assert [rule for rule in rules if "toEndpoints" not in rule] == [grant]
+    # The world is every name: without the lookups, no program would find an address.
+    assert [
+        pattern["matchPattern"]
+        for rule in rules
+        for port in rule.get("toPorts", ())
+        for pattern in port["rules"]["dns"]
+    ] == ["*.sandboxes.svc.cluster.local", *lookups]
+    # A deny of the world would take the grant with it.
     assert "egressDeny" not in own["spec"]
 
 

@@ -1078,6 +1078,10 @@ services:
     image: my-image
     x-inspect_k8s_sandbox:
       egress: none
+  empty:
+    image: my-image
+    x-inspect_k8s_sandbox:
+      egress: {}
   builder:
     image: my-image
     x-k8s:
@@ -1097,6 +1101,8 @@ services:
     } == {
         "default": None,
         "hidden": "none",
+        # Dropped, the service would take the release's grants.
+        "empty": {},
         "builder": {
             "allowDomains": ["pypi.org"],
             "allowEntities": ["world"],
