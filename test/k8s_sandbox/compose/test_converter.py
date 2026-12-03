@@ -1134,6 +1134,22 @@ services:
     assert "Invalid 'x-inspect_k8s_sandbox.egress'" in str(exc_info.value)
 
 
+def test_a_compose_file_it_refuses_is_a_value_error(
+    tmp_compose: TmpComposeFixture,
+) -> None:
+    compose_path = tmp_compose("""
+services:
+  my-service:
+    image: my-image
+    x-inspect_k8s_sandbox:
+      egress: internet
+""")
+
+    # A caller that reports invalid configuration by catching ValueError gets this too.
+    with pytest.raises(ValueError, match="Invalid 'x-inspect_k8s_sandbox.egress'"):
+        _converter.convert_compose_to_helm_values(compose_path)
+
+
 def test_converts_user_to_security_context(tmp_compose: TmpComposeFixture) -> None:
     compose_path = tmp_compose("""
 services:

@@ -10,6 +10,8 @@
   `x-k8s`), with `allow_domains`, `allow_entities` and `allow_cidr`.
 - Fix the install failing with `Duplicate value` when `allowDomains` names a domain
   twice.
+- `ComposeConverterError`, raised for a compose file that cannot be converted, is now a
+  `ValueError`.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,
   such as an egress proxy, no longer gets the release's egress grants (`allowDomains`,
   `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's
