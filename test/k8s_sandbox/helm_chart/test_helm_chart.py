@@ -1449,6 +1449,19 @@ def test_a_service_with_its_own_egress_cannot_name_an_egress_proxy(
     assert "services.default.egress keeps the pod" in exc_info.value.stderr
 
 
+def test_a_service_on_no_network_cannot_list_its_own_egress(
+    chart_dir: pathlib.Path,
+) -> None:
+    isolated = "services.default.networkIsolated=true,services.default.egress"
+    # Installed, the deny of all egress wins, and the pod reaches nothing it lists.
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _run_helm_template(chart_dir, set_str=f"{isolated}.allowDomains[0]=pypi.org")
+    assert "could not reach what its egress lists" in exc_info.value.stderr
+
+    # `none` lists nothing for the deny to contradict.
+    _run_helm_template(chart_dir, set_str=f"{isolated}=none")
+
+
 def test_a_service_with_egress_none_takes_its_policy_where_nothing_is_granted(
     chart_dir: pathlib.Path,
 ) -> None:
