@@ -21,7 +21,7 @@ COMPOSE_SCHEMA_PATH = (
 _EXTENSION_KEYS = ("x-inspect_k8s_sandbox", "x-k8s")
 
 
-class ComposeConverterError(Exception):
+class ComposeConverterError(ValueError):
     """Raised when an error occurs converting a Docker Compose file to Helm values."""
 
     pass
