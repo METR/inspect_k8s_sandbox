@@ -236,10 +236,13 @@ allowEntities:
 unless the service sets `egress`. Such a service takes none of the release's three:
 
 - `egress: none` leaves its Pod the release's other services and lookups of names in
-  its own namespace.
+  its own namespace. A blank `egress:` is not `none`: the chart refuses it, and under a
+  Helm that drops blank values the service takes the release's grants.
 - `egress` as a mapping of `allowDomains`, `allowCIDR` and `allowEntities` adds what it
-  lists, each key working as the release's key of that name does. Its domains get ports
-  80 and 443 only: `allowDomainsPorts` applies to the release's own domains.
+  lists, each key working as the release's key of that name does. `allowDomainsPorts`
+  opens no port to a service's own domains. A mapping that lists nothing works as
+  `none`, but in a later values file it clears no list of an earlier one, as Helm merges
+  mappings: write `none` there.
 
 A service it reaches that has more internet access can still relay for it, so put it on
 a [network](#networks) that no such service joins. Policies outside the chart still

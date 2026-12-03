@@ -137,12 +137,14 @@ services:
     image: ubuntu
   builder:
     image: ubuntu
+    command: sleep infinity
     x-inspect_k8s_sandbox:
       egress:
         allow_domains:
           - pypi.org
   scorer:
     image: ubuntu
+    command: sleep infinity
     x-inspect_k8s_sandbox:
       egress: none
 x-inspect_k8s_sandbox:
