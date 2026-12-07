@@ -128,6 +128,10 @@ class _ReleaseNameInUseError(Exception):
     pass
 
 
+class _ApiServerNotReadyError(Exception):
+    pass
+
+
 # How to list what Helm records a release in, with its labels, by HELM_DRIVER.
 _HELM_RECORDS = {
     "secret": "list_namespaced_secret",
@@ -318,12 +322,14 @@ class Release:
                             except (
                                 _ResourceQuotaModifiedError,
                                 _ReleaseNameInUseError,
+                                _ApiServerNotReadyError,
                             ) as e:
                                 if attempt >= MAX_INSTALL_ATTEMPTS:
                                     raise
                                 attempt += 1
-                                # A new name has no release of ours to upgrade.
-                                upgrade = isinstance(e, _ResourceQuotaModifiedError)
+                                if not isinstance(e, _ApiServerNotReadyError):
+                                    # A new name has no release of ours to upgrade.
+                                    upgrade = isinstance(e, _ResourceQuotaModifiedError)
                                 await asyncio.sleep(INSTALL_RETRY_DELAY_SECONDS)
                 self._ready_pods = await self._wait_until_ready(deadline)
         except asyncio.CancelledError:
@@ -497,6 +503,21 @@ class Release:
             self.release_name = self._generate_release_name()
             log_trace("Release name in use: took another.", release=self.release_name)
             raise _ReleaseNameInUseError(result.stderr)
+        # A starting API server refused the release record, written before templates.
+        if re.search(
+            r"^Error: (INSTALLATION FAILED: |UPGRADE FAILED: )?"
+            r"create: failed to create: "
+            rf'secrets "sh\.helm\.release\.v1\.{re.escape(self.release_name)}\.v\d+" '
+            r"is forbidden: not yet ready to handle request$",
+            result.stderr,
+            re.MULTILINE,
+        ):
+            log_trace(
+                "API server not yet ready for the release record.",
+                release=self.release_name,
+                error=result.stderr,
+            )
+            raise _ApiServerNotReadyError(result.stderr)
         # When concurrent helm operations are modifying the same resource quota, the
         # following error occasionally occurs. Retry.
         if re.search(
