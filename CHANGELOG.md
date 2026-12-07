@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry `helm install` when a starting Kubernetes API server refuses Helm's release
+  record with `not yet ready to handle request`.
 - Fix `exec()`, `read_file()` and `write_file()` failing with `KeyError: 'details'` on
   containerd 2.3 and later when the cluster could not run the command, as when
   containerd times out starting an exec (`failed to load task: context deadline
