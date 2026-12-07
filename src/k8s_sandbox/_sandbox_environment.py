@@ -50,11 +50,13 @@ from k8s_sandbox._manager import (
 )
 from k8s_sandbox._pod import Pod
 from k8s_sandbox._pod.error import (
+    ContainerRestartedError,
     ContainerStoppedError,
     ExecdResultUnknownError,
     ExecutableNotFoundError,
     GetReturncodeError,
     PodError,
+    PodReplacedError,
 )
 from k8s_sandbox._pod.executor import PodOpExecutor
 from k8s_sandbox._prereqs import validate_prereqs
@@ -132,6 +134,8 @@ class K8sSandboxEnvironment(SandboxEnvironment):
     """An Inspect sandbox environment for a Kubernetes (k8s) cluster."""
 
     _rlimit_adjusted = False
+    # The check after a resend could not read the pod: the next operation checks first.
+    _restart_check_owed = False
 
     def __init__(self, release: Release, pod: Pod, config: _ResolvedConfig):
         self.release = release
@@ -331,9 +335,11 @@ class K8sSandboxEnvironment(SandboxEnvironment):
         with self._log_op(op, expected_exceptions, **log_kwargs):
             async for attempt in self._retry(op):
                 with attempt:
+                    await self._check_before_attempt()
                     result = await self._pod.exec(
                         cmd, input, cwd, env or {}, user, timeout
                     )
+            await self._check_after_resend(op, attempt.retry_state.attempt_number)
             log_trace(f"Completed: {op}.", **(log_kwargs | {"result": result}))
             return result
 
@@ -373,10 +379,12 @@ class K8sSandboxEnvironment(SandboxEnvironment):
         with self._log_op(op, expected_exceptions, file=file):
             async for attempt in self._retry(op):
                 with attempt:
-                    if attempt.retry_state.attempt_number > 1:
-                        # Kubernetes may show a restart only after the failure.
-                        await self._pod.check_for_pod_restart()
+                    # Kubernetes may show a restart only after the failure.
+                    await self._check_before_attempt(
+                        attempt.retry_state.attempt_number > 1
+                    )
                     await self._pod.write_file(data, Path(file), user)
+            await self._check_after_resend(op, attempt.retry_state.attempt_number)
 
     @overload
     async def read_file(
@@ -408,13 +416,16 @@ class K8sSandboxEnvironment(SandboxEnvironment):
             with self._log_op(op, expected_exceptions, file=file):
                 async for attempt in self._retry(op):
                     with attempt:
+                        # Kubernetes may show a restart only after the failure.
+                        await self._check_before_attempt(
+                            attempt.retry_state.attempt_number > 1
+                        )
                         if attempt.retry_state.attempt_number > 1:
-                            # Kubernetes may show a restart only after the failure.
-                            await self._pod.check_for_pod_restart()
                             # Not a new file: truncated, ext4 writes it out at close.
                             temp_file.seek(0)
                             temp_file.truncate()
                         await self._pod.read_file(Path(file), temp_file, user)
+                await self._check_after_resend(op, attempt.retry_state.attempt_number)
                 temp_file.seek(0)
                 return (
                     temp_file.read() if not text else temp_file.read().decode("utf-8")
@@ -429,6 +440,39 @@ class K8sSandboxEnvironment(SandboxEnvironment):
             vscode_command=self._get_vscode_connection_command(user),
             container=self._pod.info.default_container_name,
         )
+
+    async def _check_before_attempt(self, resend: bool = False) -> None:
+        """Check for a restart before a resend, or when an earlier check is owed."""
+        if resend or self._restart_check_owed:
+            await self._pod.check_for_pod_restart()
+            self._restart_check_owed = False
+
+    async def _check_after_resend(self, op: str, sent: int) -> None:
+        """In "raise" mode, check for a restart after a resent operation succeeds."""
+        if sent == 1 or self._pod.info.restarted_container_behavior != "raise":
+            return
+        # It may have run in a container that replaced the one the sample had, which
+        # Kubernetes can show only now. Retried by itself: a failed read of the pod
+        # must not send the operation a third time.
+        try:
+            async for check in self._retry(
+                op, message="restart check failed: checking again"
+            ):
+                with check:
+                    await self._pod.check_for_pod_restart()
+        except (PodReplacedError, ContainerRestartedError):
+            raise
+        except Exception as e:
+            # The operation succeeded, and a pod that cannot be read does not undo it.
+            # The check is owed instead: a file operation sent once makes none of its
+            # own where INSPECT_POD_RESTART_CHECK is off.
+            self._restart_check_owed = True
+            log_warn(
+                "restart check after a resend gave up: keeping the operation's result",
+                op=op,
+                pod=self._pod.info.name,
+                error=f"{type(e).__name__}: {e}",
+            )
 
     def _retry(self, op: str, **kwargs: str) -> AsyncRetrying:
         return _retry(

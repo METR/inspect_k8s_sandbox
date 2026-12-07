@@ -72,6 +72,8 @@ class Pod:
         initial_restart_count: int,
         restarted_container_behavior: Literal["warn", "raise"],
         execd: str | None = None,
+        node_name: str | None = None,
+        runtime_class_name: str | None = None,
     ) -> None:
         self._info = PodInfo(
             name,
@@ -81,6 +83,8 @@ class Pod:
             uid,
             initial_restart_count,
             restarted_container_behavior,
+            node_name,
+            runtime_class_name,
         )
         # Whether exec() can start runuser directly, per pod, container start and user.
         # None, which only a file operation's probe records: it cannot run as them.
@@ -208,6 +212,9 @@ class Pod:
                     self._info,
                     uid=e.new_uid,
                     initial_restart_count=e.new_restart_count,
+                    # The replaced pod's: the new one may be elsewhere.
+                    node_name=None,
+                    runtime_class_name=None,
                 )
                 logger.warning(str(e))
             else:
@@ -532,6 +539,8 @@ class Pod:
                 container_name=info.default_container_name,
                 restart_count=info.initial_restart_count + 1,
                 last_reason=reason,
+                node_name=info.node_name,
+                runtime_class_name=info.runtime_class_name,
             )
         )
 
@@ -542,6 +551,14 @@ class Pod:
         with self._restart_lock:
             if self._restart_error is None:
                 self._restart_error = error
+                if isinstance(error, ContainerRestartedError):
+                    # For the operator: the message can reach the agent and has neither.
+                    logger.warning(
+                        "%s (node %s, runtime class %s)",
+                        error,
+                        error.node_name,
+                        error.runtime_class_name,
+                    )
             return self._restart_error
 
     def _raise_restart(self) -> None:
