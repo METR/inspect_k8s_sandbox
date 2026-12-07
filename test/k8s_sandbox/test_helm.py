@@ -612,7 +612,6 @@ async def test_a_release_record_refused_by_a_starting_api_server_installs_again(
         "not yet ready to handle request"
     )
     (tmp_path / "does").write_text(
-        '[ "$1" != list ] || exit 0\n'
         'echo "$1 $2" >> installs\n'
         "[ ! -e refused ] || exec cat manifest\n"
         f'touch refused; echo "{refusal}" >&2; exit 1\n'
@@ -647,6 +646,38 @@ async def test_helm_resourcequota_retries(uninstallable_release: _helm.Release) 
     assert helm.call_count == 3
     assert "resourcequotas" in str(excinfo.value)
     # Upgrades, as Helm refuses a second install of the release the first one made.
+    subcommands = [call.args[1][0] for call in helm.call_args_list]
+    assert subcommands == ["install", "upgrade", "upgrade"]
+
+
+async def test_a_release_record_refused_after_a_quota_conflict_keeps_upgrading(
+    uninstallable_release: _helm.Release,
+) -> None:
+    """Regression: a refusal after a quota conflict was retried as a new install."""
+    quota = inspect_ai.util.ExecResult(
+        False,
+        1,
+        "",
+        "Error: INSTALLATION FAILED: create: failed to create: Operation cannot be "
+        'fulfilled on resourcequotas "resource-quota": the object has been '
+        "modified; please apply your changes to the latest version and try again\n",
+    )
+    refused = inspect_ai.util.ExecResult(
+        False,
+        1,
+        "",
+        "Error: UPGRADE FAILED: create: failed to create: secrets "
+        f'"sh.helm.release.v1.{uninstallable_release.release_name}.v2" is forbidden: '
+        "not yet ready to handle request\n",
+    )
+
+    with mock.patch.object(_helm, "INSTALL_RETRY_DELAY_SECONDS", 0):
+        with mock.patch.object(
+            _helm, "_run_subprocess", autospec=True, side_effect=[quota, refused, quota]
+        ) as helm:
+            with pytest.raises(Exception):
+                await uninstallable_release.install()
+
     subcommands = [call.args[1][0] for call in helm.call_args_list]
     assert subcommands == ["install", "upgrade", "upgrade"]
 

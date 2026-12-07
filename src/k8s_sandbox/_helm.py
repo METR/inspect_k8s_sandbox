@@ -503,8 +503,7 @@ class Release:
             self.release_name = self._generate_release_name()
             log_trace("Release name in use: took another.", release=self.release_name)
             raise _ReleaseNameInUseError(result.stderr)
-        # An API server whose admission hasn't synced refused Helm's first write, the
-        # release record, so nothing was made and the same command can run again.
+        # A starting API server refused the release record, written before templates.
         if re.search(
             r"^Error: (INSTALLATION FAILED: |UPGRADE FAILED: )?"
             r"create: failed to create: "
@@ -513,6 +512,11 @@ class Release:
             result.stderr,
             re.MULTILINE,
         ):
+            log_trace(
+                "API server not yet ready for the release record.",
+                release=self.release_name,
+                error=result.stderr,
+            )
             raise _ApiServerNotReadyError(result.stderr)
         # When concurrent helm operations are modifying the same resource quota, the
         # following error occasionally occurs. Retry.
