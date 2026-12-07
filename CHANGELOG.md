@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry `helm install` when a starting Kubernetes API server refuses Helm's release
+  record with `not yet ready to handle request`.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,
   such as an egress proxy, no longer gets the release's egress grants (`allowDomains`,
   `allowEntities`, `allowCIDR`, the release's pods and their DNS names): the release's
