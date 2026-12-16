@@ -68,7 +68,7 @@ func TestLookupGetsANamesOwnAddressAndNoneOfIPv6(t *testing.T) {
 func TestLookupOfANameInTheHostsFileGetsItsAddressThere(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "hosts")
 	// As the kubelet writes it: its own lines, then the release's names (hostAliases), each sibling's at its stand-in address.
-	written := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n10.0.0.9\tagent-0\n\n# Entries added by HostAliases.\n" +
+	written := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n10.0.0.9\tagent-0.example\n\n# Entries added by HostAliases.\n" +
 		"127.0.0.1\tdefault\tagent-env-1-default\n198.18.0.3\tgame\tagent-env-1-game\tPasteBin.com\n198.18.0.4\tpastebin.com # the first line wins\n"
 	if err := os.WriteFile(file, []byte(written), 0o600); err != nil {
 		t.Fatal(err)
@@ -80,9 +80,11 @@ func TestLookupOfANameInTheHostsFileGetsItsAddressThere(t *testing.T) {
 			t.Fatalf("a lookup of %s got %v: want %s, its address in the file", name, records, want)
 		}
 	}
-	// A name the file doesn't give stays the proxy's to reach, until a line a service appends gives it.
-	if _, records := answered(t, n, "late.example.", dnsmessage.TypeA); len(records) != 1 || !nameRange.Contains(netip.AddrFrom4(records[0].Body.(*dnsmessage.AResource).A)) {
-		t.Fatalf("a lookup of late.example got %v: want an address of %v", records, nameRange)
+	// A name the file doesn't give, or gives an address outside the pod and its siblings, stays the proxy's to reach, until a line a service appends gives it one.
+	for _, name := range []string{"late.example.", "agent-0.example."} {
+		if _, records := answered(t, n, name, dnsmessage.TypeA); len(records) != 1 || !nameRange.Contains(netip.AddrFrom4(records[0].Body.(*dnsmessage.AResource).A)) {
+			t.Fatalf("a lookup of %s got %v: want an address of %v", name, records, nameRange)
+		}
 	}
 	if err := os.WriteFile(file, []byte(written+"198.18.0.3\tlate.example\n"), 0o600); err != nil {
 		t.Fatal(err)

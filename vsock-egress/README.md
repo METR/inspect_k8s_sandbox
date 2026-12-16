@@ -17,7 +17,7 @@ sandbox's client and its reply.
 
 In a release whose `egressForwarderImage` is set, the pods with no network device also reach each other over TCP, where
 they share a network and have a DNS record. Each reads its siblings' names from its `/etc/hosts`: a program that asks
-DNS alone, as `nslookup` does, finds none of them, but in a captured pod (below). An init container runs `vsock-egress redirect` once, as root with
+DNS alone, as `nslookup` does, finds none of them. An init container runs `vsock-egress redirect` once, as root with
 `NET_ADMIN`: it makes `198.18.0.0/15` the VM's own, where each sibling has an address in `198.18.0.0/16`, and a datagram
 or a ping to one fails where it is sent (`EPERM`). A sibling's connection arrives at `198.19.0.1`, the VM's own address,
 from `198.19.0.2`, whichever sibling made it: a server takes it if it listens on every address or on that one, and not
@@ -55,8 +55,10 @@ sandbox names, a private, loopback, link-local or metadata address among them. T
 lookups itself, those sent to `127.0.0.1:53`, the pod's one resolver (`dnsPolicy: None`), where a server of the
 sandbox's own hears nothing, and those sent over UDP to a resolver outside the sandbox that is no sibling (over TCP such
 a lookup is a connection like any other, and reaches that resolver; a datagram to a sibling's address fails, a lookup
-too): a name of ASCII letters, digits, `-`, `_` and dots that the pod's `/etc/hosts` lists, as its siblings' names and
-its own, gets the file's address, read when the forwarder starts; any other such name with a dot gets an address of
+too): a name of ASCII letters, digits, `-`, `_` and dots that the pod's `/etc/hosts` lists at a loopback address or one
+of `198.18.0.0/16` gets the file's address, read at each lookup (while it can't be read, a lookup fails). The chart
+lists every name of the release there: a sibling's at its address, the pod's own at `127.0.0.1`, and one of a service
+the pod can't reach at `198.18.0.0`, which no sibling holds. Any other such name with a dot gets an address of
 `198.19.128.0/17` that stands for it, whether or not a host has that name (a program that refuses private addresses
 refuses every host), and any other name, a question for an IPv6 address or any other record gets none. Past 32,766 names
 the one looked up or connected to longest ago loses its address to the next, no sooner than ten seconds after: a program

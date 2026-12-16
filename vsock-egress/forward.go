@@ -69,7 +69,7 @@ func (f *forwarder) run(addr, keyFile string) error {
 		return err
 	}
 	f.names = newNames(keyFile + ".names") // beside the key, which outlives a restart too
-	f.names.hosts = "/etc/hosts" // the kubelet's, with the release's names in it: none of them may get a stand-in
+	f.names.hosts = "/etc/hosts"           // the kubelet's, with the release's names in it: none of them may get a stand-in
 	go f.names.serve(lookups)
 	arrivals, err := vsockListen(inboundPort)
 	if err != nil {

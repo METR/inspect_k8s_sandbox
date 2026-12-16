@@ -141,7 +141,8 @@ func (n *names) answer(question []byte) []byte {
 	return packed
 }
 
-// readHosts is the IPv4 address of each name the hosts file at file gives one, the name lowered: the first line that names it wins, as glibc reads the file. No file is named in a forwarder's tests.
+// readHosts is the address of each name the hosts file at file gives one in loopback or siblingRange, as admission
+// holds a pod's aliases, the name lowered: the first line that names it wins, as glibc reads the file. No file is named in a forwarder's tests.
 func readHosts(file string) (map[string]netip.Addr, error) {
 	if file == "" {
 		return nil, nil
@@ -158,7 +159,7 @@ func readHosts(file string) (map[string]netip.Addr, error) {
 			continue
 		}
 		addr, err := netip.ParseAddr(fields[0])
-		if err != nil || !addr.Is4() {
+		if err != nil || !addr.Is4() || !addr.IsLoopback() && !siblingRange.Contains(addr) {
 			continue
 		}
 		for _, name := range fields[1:] {

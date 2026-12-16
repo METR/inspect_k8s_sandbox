@@ -1818,7 +1818,7 @@ def test_a_captured_pod_with_siblings_runs_capture_and_they_run_redirect(
 def test_a_captured_pod_lists_a_siblings_additional_dns_records_too(
     chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
 ) -> None:
-    # Its forwarder answers a lookup of a name in /etc/hosts with the file's address, so the name leads to the sibling.
+    # Its forwarder answers a lookup of a name /etc/hosts lists from the file.
     pods, _ = _sibling_pods(
         chart_dir,
         test_resources_dir,
@@ -1827,7 +1827,7 @@ def test_a_captured_pod_lists_a_siblings_additional_dns_records_too(
         "services.hidden.additionalDnsRecords={hidden.test}",
     )
 
-    # A service off its networks, `hidden` or `offline`, gets an address that is no sibling's, which the forwarder resets.
+    # `hidden` and `offline`, off its networks, get an address no sibling holds.
     assert [
         (alias["ip"], alias["hostnames"][0], alias["hostnames"][2:])
         for alias in pods["default"]["spec"]["hostAliases"][1:]
