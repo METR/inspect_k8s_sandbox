@@ -163,7 +163,7 @@ func lookupHosts(file, name string) (addr netip.Addr, listed bool, err error) {
 	if err != nil {
 		return addr, false, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		entry, _, _ := strings.Cut(line, "#")
 		fields := strings.Fields(entry)
 		if len(fields) < 2 {

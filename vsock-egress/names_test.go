@@ -109,7 +109,9 @@ func TestLookupOfANameInTheHostsFileGetsItsAddressThere(t *testing.T) {
 func TestLookupConnectionAnswersEachQuestionSentOnIt(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
-	go newNames("").converse(server)
+	n := newNames("")
+	n.hosts = os.DevNull
+	go n.converse(server)
 	client.SetDeadline(time.Now().Add(budget))
 	// glibc sends its questions for a name's IPv4 and IPv6 addresses on one connection.
 	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
@@ -125,8 +127,8 @@ func TestLookupConnectionAnswersEachQuestionSentOnIt(t *testing.T) {
 		}
 		var reply dnsmessage.Message
 		answer := make([]byte, binary.BigEndian.Uint16(size))
-		if _, err := io.ReadFull(client, answer); err != nil || reply.Unpack(answer) != nil || !reply.Response || len(reply.Questions) != 1 || reply.Questions[0].Type != kind {
-			t.Fatalf("the question of type %v was answered %+v, %v: want a reply to it", kind, reply, err)
+		if _, err := io.ReadFull(client, answer); err != nil || reply.Unpack(answer) != nil || !reply.Response || reply.RCode != dnsmessage.RCodeSuccess || len(reply.Questions) != 1 || reply.Questions[0].Type != kind {
+			t.Fatalf("the question of type %v was answered %+v, %v: want a reply to it with no error", kind, reply, err)
 		}
 	}
 }

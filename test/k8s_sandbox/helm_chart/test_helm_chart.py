@@ -1822,31 +1822,25 @@ def test_a_captured_pod_lists_every_name_of_the_release(
     pods, _ = _sibling_pods(
         chart_dir,
         test_resources_dir,
-        f"annotations.{_NO_CARD},{_CAPTURED[0]}",
+        ",".join(_CAPTURED),
         "egressCapture=true,services.game.additionalDnsRecords={game.test},"
         "services.hidden.additionalDnsRecords={hidden.test,game.test}",
     )
 
-    aliases = pods["default"]["spec"]["hostAliases"]
-    listed: dict[str, str] = {}
-    for alias in aliases:
-        for name in alias["hostnames"]:
-            listed.setdefault(name, alias["ip"])  # the first line wins
-    assert listed == {
-        name: address
-        for service, address, records in [
-            ("default", "127.0.0.1", []),
-            ("game", "198.18.0.2", ["game.test"]),  # `hidden` lists it after
-            ("hidden", "198.18.0.3", ["hidden.test"]),
-            ("offline", "198.18.0.4", []),
-        ]
-        for name in [service, f"agent-env-my-release-{service}", *records]
-    }
+    def listed(service: str, address: str, *records: str) -> dict[str, Any]:
+        names = [service, f"agent-env-my-release-{service}", *records]
+        return {"ip": address, "hostnames": names}
+
+    # The first line that lists a name wins: `game.test` is `game`'s.
+    assert pods["default"]["spec"]["hostAliases"] == [
+        listed("default", "127.0.0.1"),
+        listed("game", "198.18.0.2", "game.test"),
+        listed("hidden", "198.18.0.3", "hidden.test", "game.test"),
+        listed("offline", "198.18.0.4"),
+    ]
     # Off this pod's networks, `hidden` is at an address the node refuses from it.
     assert "198.18.0.3=" in pods["game"]["metadata"]["annotations"][_SIBLINGS]
     assert "198.18.0.3" not in pods["default"]["metadata"]["annotations"][_SIBLINGS]
-    # Kubernetes keys a pod's host aliases by address.
-    assert len({alias["ip"] for alias in aliases}) == len(aliases)
 
 
 def _peers_with_no_policy(
