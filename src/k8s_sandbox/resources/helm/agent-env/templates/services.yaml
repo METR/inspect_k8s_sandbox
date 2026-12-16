@@ -80,7 +80,6 @@ spec:
       {{- $forwarder := or $egressProxy $relayed }}
       {{- /* With egressCapture the pod's every connection and lookup goes to its forwarder: a network device's own routes would not survive that. */}}
       {{- $captured := and $egressProxy $.Values.egressCapture $noCard }}
-      {{- if $captured }}{{ range $other, $its := $.Values.services }}{{ if $its.additionalDnsRecords }}{{ fail (printf "services.%s.additionalDnsRecords: with egressCapture the pod of services.%s could reach these names on the internet, not at the service: remove them, or the value" $other $name) }}{{ end }}{{ end }}{{ end }}
       {{- /* The forwarder holds the port over UDP in every pod it runs in, and over TCP in one its siblings come to. */}}
       {{- range $service.ports }}
       {{- $protocol := default "TCP" .protocol | upper }}
@@ -127,6 +126,15 @@ spec:
       {{- if and $noCard (include "shouldCreateDnsRecord" $service) }}
       {{- /* No sidecar answers there, so the service's names lead to the pod itself. */}}
       {{- $aliases = prepend $aliases (dict "ip" "127.0.0.1" "of" $name "hostnames" (concat (list $name (printf "%s-%s" (include "agentEnv.fullname" $) $name)) ($service.additionalDnsRecords | default list))) }}
+      {{- end }}
+      {{- if $captured }}
+      {{- /* Every name of the release: the forwarder answers one from the file, so a service the pod can't reach leads to no sibling's address, not the internet. */}}
+      {{- $reached := list }}{{ range $siblings }}{{ if .named }}{{ $reached = append $reached .service }}{{ end }}{{ end }}
+      {{- range $other, $its := $.Values.services }}
+      {{- if and (ne $other $name) (not (has $other $reached)) (include "shouldCreateDnsRecord" $its) }}
+      {{- $aliases = append $aliases (dict "ip" "198.18.0.0" "of" $other "hostnames" (concat (list $other (printf "%s-%s" (include "agentEnv.fullname" $) $other)) ($its.additionalDnsRecords | default list))) }}
+      {{- end }}
+      {{- end }}
       {{- end }}
       {{- with $aliases }}
       hostAliases:

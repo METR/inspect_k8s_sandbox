@@ -19,6 +19,7 @@ const nameTTL = 5 * time.Second
 // names gives each name the sandbox looks up an address of nameRange and tells a connection to that address which name it was for.
 type names struct {
 	mu     sync.Mutex
+	hosts  string // the pod's hosts file, read at each lookup: a name it lists gets its address there, as from a resolver that reads the file
 	byName map[string]*alias
 	byAddr map[netip.Addr]string
 	next   uint32    // addresses given out since the pod started, by this forwarder and any before it
@@ -93,12 +94,12 @@ func (n *names) named(addr netip.Addr) string {
 	return name
 }
 
-// carried says whether a proxy would take name: it has a dot, and nothing that could end the line that asks for it.
-func carried(name string) bool {
-	return strings.Contains(name, ".") && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == ""
+// plain says whether name has nothing that could end the line that asks a proxy for it, and nothing but ASCII to lower.
+func plain(name string) bool {
+	return strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == ""
 }
 
-// answer is the reply to a DNS question: an address of nameRange for the A record of a name a proxy would take, and no record for any other.
+// answer is the reply to a DNS question: for the A record of a name in the hosts file its address there, else for one a proxy would take (it has a dot) an address of nameRange, and no record for any other.
 func (n *names) answer(question []byte) []byte {
 	var parser dnsmessage.Parser
 	header, err := parser.Start(question)
@@ -111,10 +112,18 @@ func (n *names) answer(question []byte) []byte {
 	}
 	said := dnsmessage.Header{ID: header.ID, Response: true, RecursionDesired: header.RecursionDesired, RecursionAvailable: true}
 	var addr netip.Addr
-	if name := strings.TrimSuffix(asked.Name.String(), "."); asked.Class == dnsmessage.ClassINET && asked.Type == dnsmessage.TypeA && carried(name) {
-		var room bool
-		if addr, room = n.address(strings.ToLower(name)); !room { // lowered once it is all ASCII: as text, a Kelvin sign is a k
-			said.RCode = dnsmessage.RCodeServerFailure
+	if name := strings.TrimSuffix(asked.Name.String(), "."); asked.Class == dnsmessage.ClassINET && asked.Type == dnsmessage.TypeA && plain(name) {
+		lowered := strings.ToLower(name) // once it is all ASCII: as text, a Kelvin sign is a k
+		hosts, err := readHosts(n.hosts)
+		if held, listed := hosts[lowered]; listed {
+			addr = held
+		} else if err != nil {
+			said.RCode = dnsmessage.RCodeServerFailure // unread, the file may list the name: a stand-in would send it to the internet
+		} else if strings.Contains(name, ".") {
+			var room bool
+			if addr, room = n.address(lowered); !room {
+				said.RCode = dnsmessage.RCodeServerFailure
+			}
 		}
 	}
 	reply := dnsmessage.NewBuilder(nil, said)
@@ -130,6 +139,35 @@ func (n *names) answer(question []byte) []byte {
 		return nil
 	}
 	return packed
+}
+
+// readHosts is the IPv4 address of each name the hosts file at file gives one, the name lowered: the first line that names it wins, as glibc reads the file. No file is named in a forwarder's tests.
+func readHosts(file string) (map[string]netip.Addr, error) {
+	if file == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	hosts := map[string]netip.Addr{}
+	for _, line := range strings.Split(string(data), "\n") {
+		entry, _, _ := strings.Cut(line, "#")
+		fields := strings.Fields(entry)
+		if len(fields) < 2 {
+			continue
+		}
+		addr, err := netip.ParseAddr(fields[0])
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		for _, name := range fields[1:] {
+			if _, seen := hosts[strings.ToLower(name)]; !seen {
+				hosts[strings.ToLower(name)] = addr
+			}
+		}
+	}
+	return hosts, nil
 }
 
 // converse answers the questions on a connection capture found going to the resolver, each after its length.

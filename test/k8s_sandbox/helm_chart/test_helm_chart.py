@@ -1815,21 +1815,27 @@ def test_a_captured_pod_with_siblings_runs_capture_and_they_run_redirect(
     }
 
 
-def test_a_captured_pod_is_refused_beside_a_service_with_additional_dns_records(
-    chart_dir: pathlib.Path,
+def test_a_captured_pod_lists_a_siblings_additional_dns_records_too(
+    chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
 ) -> None:
-    # Whichever service's: the captured pod would look the name up on the internet.
-    with pytest.raises(subprocess.CalledProcessError) as exc_info:
-        _run_helm_template(
-            chart_dir,
-            set_str=(
-                "egressForwarderImage=vsock-egress:1,egressCapture=true,"
-                "services.other.image=other:1,services.other.networkIsolated=true,"
-                "services.other.additionalDnsRecords={site.test}"
-            ),
-            set_string=",".join(_CAPTURED),
-        )
-    assert "services.other.additionalDnsRecords" in exc_info.value.stderr
+    # Its forwarder answers a lookup of a name in /etc/hosts with the file's address, so the name leads to the sibling.
+    pods, _ = _sibling_pods(
+        chart_dir,
+        test_resources_dir,
+        f"annotations.{_NO_CARD},{_CAPTURED[0]}",
+        "egressCapture=true,services.game.additionalDnsRecords={game.test},"
+        "services.hidden.additionalDnsRecords={hidden.test}",
+    )
+
+    # A service off its networks, `hidden` or `offline`, gets an address that is no sibling's, which the forwarder resets.
+    assert [
+        (alias["ip"], alias["hostnames"][0], alias["hostnames"][2:])
+        for alias in pods["default"]["spec"]["hostAliases"][1:]
+    ] == [
+        ("198.18.0.2", "game", ["game.test"]),
+        ("198.18.0.0", "hidden", ["hidden.test"]),
+        ("198.18.0.0", "offline", []),
+    ]
 
 
 def _peers_with_no_policy(
