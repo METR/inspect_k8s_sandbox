@@ -71,12 +71,19 @@ func (f *forwarder) run(addr, keyFile string) error {
 	f.names = newNames(keyFile + ".names") // beside the key, which outlives a restart too
 	f.names.hosts = "/etc/hosts"           // the kubelet's, with the release's names in it: none of them may get an address of nameRange
 	go f.names.serve(lookups)
+	// Before inboundPort: a worker that can't reach this port takes the forwarder for an earlier build and sends to inboundPort.
+	others, err := vsockListen(otherPort)
+	if err != nil {
+		return err
+	}
+	defer others.f.Close()
+	go f.serveArrivals(others, otherFrom)
 	arrivals, err := vsockListen(inboundPort)
 	if err != nil {
 		return err
 	}
 	defer arrivals.f.Close()
-	go f.serveArrivals(arrivals)
+	go f.serveArrivals(arrivals, arriveFrom)
 	if err := os.WriteFile(keyFile+readySuffix, nil, 0o600); err != nil {
 		return err
 	}
@@ -150,13 +157,13 @@ func (f *forwarder) serveKey(l *vsockListener) {
 	})
 }
 
-// serveArrivals carries each connection the node opens for one made to the pod.
-func (f *forwarder) serveArrivals(l *vsockListener) {
-	f.fromNode(l, func(c *os.File) { go f.arrive(c) })
+// serveArrivals carries each connection the node opens for one made to the pod, from the address at.
+func (f *forwarder) serveArrivals(l *vsockListener, at netip.Addr) {
+	f.fromNode(l, func(c *os.File) { go f.arrive(c, at) })
 }
 
 // arrive carries a connection the node opened, for one made to the pod, to the port it names, after showing the key: whoever else held this vsock port could not.
-func (f *forwarder) arrive(c *os.File) {
+func (f *forwarder) arrive(c *os.File, at netip.Addr) {
 	port := make([]byte, 2)
 	c.SetDeadline(time.Now().Add(handshakeWait))
 	_, err := c.Write(f.key[:])
@@ -166,7 +173,7 @@ func (f *forwarder) arrive(c *os.File) {
 	var t net.Conn
 	if err == nil {
 		// Its port is taken as it connects: taken as it binds, each of these would close a port to every connection the VM makes, for a minute after it ends.
-		from := net.Dialer{LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(arriveFrom, 0)), Timeout: dialWait, Control: func(_, _ string, c syscall.RawConn) error {
+		from := net.Dialer{LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(at, 0)), Timeout: dialWait, Control: func(_, _ string, c syscall.RawConn) error {
 			return c.Control(func(fd uintptr) { unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BIND_ADDRESS_NO_PORT, 1) })
 		}}
 		t, err = from.Dial("tcp", netip.AddrPortFrom(deliverTo, binary.BigEndian.Uint16(port)).String())

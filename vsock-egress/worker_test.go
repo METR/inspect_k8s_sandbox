@@ -37,12 +37,15 @@ func firecracker(t *testing.T, says map[uint32]string) (vsock string) {
 // firecrackerThat is firecracker for a guest whose ports do not always say the same.
 func firecrackerThat(t *testing.T, says func(port uint32) (say string, listening bool)) (vsock string) {
 	t.Helper()
-	return firecrackerWith(t, says, nil)
+	return firecrackerWith(t, says, nil, nil)
 }
 
-// firecrackerWith is firecrackerThat for a guest that also takes its siblings' connections: arrive gets each one the node makes to inboundPort.
-func firecrackerWith(t *testing.T, says func(port uint32) (say string, listening bool), arrive func(net.Conn)) (vsock string) {
+// firecrackerWith is firecrackerThat for a guest that also takes the connections made to its pod: arrive gets each one the node makes to a port serves reports, by default inboundPort and otherPort.
+func firecrackerWith(t *testing.T, says func(port uint32) (say string, listening bool), arrive func(port uint32, guest net.Conn), serves func(port uint32) bool) (vsock string) {
 	t.Helper()
+	if serves == nil {
+		serves = func(port uint32) bool { return port == inboundPort || port == otherPort }
+	}
 	vsock = filepath.Join(t.TempDir(), "vm.vsock")
 	l, err := net.Listen("unix", vsock)
 	if err != nil {
@@ -57,10 +60,10 @@ func firecrackerWith(t *testing.T, says func(port uint32) (say string, listening
 			}
 			var port uint32
 			fmt.Fscanf(bufio.NewReader(c), "CONNECT %d\n", &port)
-			if port == inboundPort && arrive != nil {
+			if arrive != nil && serves(port) {
 				t.Cleanup(func() { c.Close() })
 				fmt.Fprint(c, "OK 1073741824\n")
-				go arrive(c)
+				go arrive(port, c)
 				continue
 			}
 			if say, ok := says(port); ok { // with no listener in the guest, Firecracker closes without a word
@@ -171,14 +174,14 @@ func newKey() []byte {
 // relayed starts w at a TCP port that stands for its pod's relay port, and returns a dial for a sibling's worker.
 func relayed(t *testing.T, w *worker) (dial func() *net.TCPConn) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", ":0") // on every address, as the relay port is: a caller's IPv4 address comes mapped into IPv6
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
 	go w.serve(l, w.arrive)
 	return func() *net.TCPConn {
-		c, err := net.DialTimeout("tcp", l.Addr().String(), budget)
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", l.Addr().(*net.TCPAddr).Port), budget)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,20 +251,23 @@ func TestSiblingStreamReachesTheWorkerOfTheSiblingItsAddressStandsFor(t *testing
 
 func TestSiblingsConnectionEntersTheGuestOnlyAfterTheForwardersKey(t *testing.T) {
 	for name, tc := range map[string]struct {
-		shown func(key []byte) []byte // what holds the guest's inbound port shows
-		ports string
-		said  string // the word an alarm reads, for a connection that does not enter
+		shown  func(key []byte) []byte // what holds the guest's inbound port shows
+		ports  string
+		said   string                 // the word an alarm reads, for a connection that does not enter
+		serves func(port uint32) bool // the guest's vsock ports for connections made to the pod, if not both
 	}{
-		"the forwarder, every port served":   {func(key []byte) []byte { return key }, "*", ""},
-		"the forwarder, that port served":    {func(key []byte) []byte { return key }, "22,8000", ""},
-		"the forwarder, another port served": {func(key []byte) []byte { return key }, "22", "streams_refused: "},
-		"another process on the vsock port":  {func([]byte) []byte { return newKey() }, "*", "guest_unreached: "},
+		"the forwarder, every port served":   {func(key []byte) []byte { return key }, "*", "", nil},
+		"the forwarder, that port served":    {func(key []byte) []byte { return key }, "22,8000", "", nil},
+		"the forwarder, another port served": {func(key []byte) []byte { return key }, "22", "streams_refused: ", nil},
+		"another process on the vsock port":  {func([]byte) []byte { return newKey() }, "*", "guest_unreached: ", nil},
+		// This connection is from no sibling, and an earlier build takes it at inboundPort.
+		"a forwarder of an earlier build": {func(key []byte) []byte { return key }, "*", "", func(port uint32) bool { return port == inboundPort }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := capture(t)
 			key := newKey()
 			took := make(chan string, 1)
-			w := newWorker(firecrackerWith(t, holding(key), func(guest net.Conn) {
+			w := newWorker(firecrackerWith(t, holding(key), func(_ uint32, guest net.Conn) {
 				guest.SetDeadline(time.Now().Add(budget))
 				guest.Write(tc.shown(key))
 				port := make([]byte, 2)
@@ -272,7 +278,7 @@ func TestSiblingsConnectionEntersTheGuestOnlyAfterTheForwardersKey(t *testing.T)
 				}
 				toFrames(guest, strings.NewReader("reply"), nil)
 				took <- string(port) + request.String()
-			}), "", 0)
+			}, tc.serves), "", 0)
 			if err := w.annotated("", tc.ports); err != nil {
 				t.Fatal(err)
 			}
@@ -297,6 +303,29 @@ func TestSiblingsConnectionEntersTheGuestOnlyAfterTheForwardersKey(t *testing.T)
 				t.Fatalf("the guest took %q and the sibling's worker read %q, %v: want port 8000, the request, and the reply back", got, reply, err)
 			}
 		})
+	}
+}
+
+func TestConnectionFromNoSiblingNeverEntersAsASiblingsOnceTheGuestTookOneAtItsOwnPort(t *testing.T) {
+	key := newKey()
+	var others atomic.Int32
+	took := make(chan uint32, 1)
+	// The guest takes one connection at otherPort, then refuses them there, as with its backlog full: it is no earlier build's.
+	w := newWorker(firecrackerWith(t, holding(key), func(port uint32, guest net.Conn) {
+		guest.Write(key)
+		took <- port
+	}, func(port uint32) bool { return port == inboundPort || port == otherPort && others.Add(1) == 1 }), "", 0)
+	if err := w.annotated("", "*"); err != nil {
+		t.Fatal(err)
+	}
+	dial := relayed(t, w)
+	dial().Write([]byte("\x1f\x40"))
+	within(t, took, "connection in the guest")
+	c := dial()
+	c.SetDeadline(time.Now().Add(budget))
+	c.Write([]byte("\x1f\x40"))
+	if _, err := io.ReadAll(c); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("a connection from no sibling, after the guest took one at vsock port %d and then refused it: %v, want a reset, not one at %d as a sibling's", otherPort, err, inboundPort)
 	}
 }
 
@@ -346,10 +375,10 @@ func TestSiblingsHoldNoMoreThanHalfOfAPodsPlaces(t *testing.T) {
 func TestSiblingsConnectionWaitsForAPlaceThatIsBeingGivenBack(t *testing.T) {
 	key := newKey()
 	entered := make(chan struct{}, 1)
-	w := newWorker(firecrackerWith(t, holding(key), func(guest net.Conn) {
+	w := newWorker(firecrackerWith(t, holding(key), func(_ uint32, guest net.Conn) {
 		guest.Write(key)
 		entered <- struct{}{}
-	}), "", 0)
+	}, nil), "", 0)
 	w.keyWait, w.waits = time.Hour, budget // neither runs out while the test runs
 	if err := w.annotated("", "*"); err != nil {
 		t.Fatal(err)
@@ -381,10 +410,10 @@ func TestSiblingsConnectionsGiveBackTheirPlaces(t *testing.T) {
 	key := newKey()
 	target, accepted := proxy(t)
 	entered := make(chan struct{}, 1)
-	w := newWorker(firecrackerWith(t, holding(key), func(guest net.Conn) {
+	w := newWorker(firecrackerWith(t, holding(key), func(_ uint32, guest net.Conn) {
 		guest.Write(key)
 		entered <- struct{}{}
-	}), target, 0)
+	}, nil), target, 0)
 	if err := w.annotated("", "22"); err != nil {
 		t.Fatal(err)
 	}
@@ -527,11 +556,15 @@ func TestSiblingThatRefusedADialIsReachedWhereItWasWhileItsNameDoesNotAnswer(t *
 	within(t, back, "connection to the address the sibling had, its worker back and its name not answering")
 }
 
-func TestSiblingWhoseNameAnswersThatItHasNoAddressIsNotReachedWhereItWas(t *testing.T) {
+func TestSiblingWhoseNameAnswersThatItHasNoAddressIsNotReachedWhereItWasButIsTakenFromThere(t *testing.T) {
 	key := newKey()
 	_, first := serverAt(t, fmt.Sprintf("127.0.0.1:%d", relayPort))
-	w := newWorker(firecracker(t, map[uint32]string{keyPort: string(key)}), "", 0)
-	if err := w.annotated("198.18.0.2=game.test", ""); err != nil {
+	took := make(chan uint32, 1)
+	w := newWorker(firecrackerWith(t, holding(key), func(port uint32, guest net.Conn) {
+		guest.Write(key)
+		took <- port
+	}, nil), "", 0)
+	if err := w.annotated("198.18.0.2=game.test", "*"); err != nil {
 		t.Fatal(err)
 	}
 	var clock atomic.Int64
@@ -541,7 +574,7 @@ func TestSiblingWhoseNameAnswersThatItHasNoAddressIsNotReachedWhereItWas(t *test
 		if unready.Load() { // as the cluster's DNS answers for a Service whose pod is not ready
 			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 		}
-		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		return []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1")}, nil // mapped into IPv6, as LookupNetIP gives an IPv4 address
 	}
 	dial := serveAt(t, w, siblingPort, w.sibling)
 	stream := func() net.Conn {
@@ -562,22 +595,27 @@ func TestSiblingWhoseNameAnswersThatItHasNoAddressIsNotReachedWhereItWas(t *test
 	case <-time.After(budget):
 		t.Fatal("the stream was neither joined nor closed")
 	}
+	// Yet a connection from there is still the sibling's: a pod that is only not ready still runs there.
+	relayed(t, w)().Write([]byte("\x1f\x40"))
+	if port := within(t, took, "connection in the guest"); port != inboundPort {
+		t.Fatalf("a connection from the address a sibling's name last led to entered at vsock port %d: want %d", port, inboundPort)
+	}
 }
 
-// working starts the real work for a pod whose guest shows key, and returns its vsock socket and what the guest takes of each connection handed into it.
+// working starts the real work for a pod whose guest shows key, and returns its vsock socket and, for each connection handed into the guest, the vsock port and what the guest takes.
 func working(t *testing.T, key []byte, flags ...string) (vsock string, took <-chan string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("a worker does not run as root")
 	}
 	taken := make(chan string, 1)
-	vsock = firecrackerWith(t, holding(key), func(guest net.Conn) {
+	vsock = firecrackerWith(t, holding(key), func(port uint32, guest net.Conn) {
 		guest.SetDeadline(time.Now().Add(budget))
 		guest.Write(key)
 		hello := make([]byte, 2+4+len("request"))
 		io.ReadFull(guest, hello)
-		taken <- string(hello)
-	})
+		taken <- fmt.Sprintf("%d %s", port, hello)
+	}, nil)
 	worker := exec.Command(os.Args[0], append([]string{"work", "-pod", "ns/pod", "-vsock", vsock}, flags...)...)
 	said := &logged{}
 	worker.Stderr = said
@@ -619,7 +657,7 @@ func working(t *testing.T, key []byte, flags ...string) (vsock string, took <-ch
 
 func TestWorkerStartedForAPodWithSiblingsCarriesItToThemAndThemToIt(t *testing.T) {
 	key := newKey()
-	// The pod's one sibling is this machine, so the connection comes back to the same worker, as one from a sibling: at 127.0.0.2, which a relay port open on 127.0.0.1 alone would refuse.
+	// The pod's one sibling is this machine, so the connection comes back to the same worker: at 127.0.0.2, which a relay port open on 127.0.0.1 alone would refuse, from 127.0.0.1, which is no sibling's.
 	vsock, took := working(t, key, "-siblings", "198.18.0.2=127.0.0.2", "-ports", "8000")
 	// A port the pod does not serve, first: the worker's own check, where no policy's ports stand for a pod with no device.
 	refused, err := net.Dial("unix", fmt.Sprintf("%s_%d", vsock, siblingPort))
@@ -639,8 +677,8 @@ func TestWorkerStartedForAPodWithSiblingsCarriesItToThemAndThemToIt(t *testing.T
 	defer c.Close()
 	c.Write(append(append(key, "\xc6\x12\x00\x02\x1f\x40"...), frame("request")...)) // to 198.18.0.2, port 8000
 	// The first the guest takes: one for port 8001 before it would be here in its place.
-	if got, want := within(t, took, "connection in the guest"), "\x1f\x40"+string(frame("request")); got != want {
-		t.Fatalf("the guest took %q: want port 8000 and the request, in frames", got)
+	if got, want := within(t, took, "connection in the guest"), fmt.Sprintf("%d \x1f\x40%s", otherPort, frame("request")); got != want {
+		t.Fatalf("the guest took %q: want it at vsock port %d, then port 8000 and the request, in frames", got, otherPort)
 	}
 }
 
@@ -678,8 +716,8 @@ func TestWorkerTakesAConnectionToAPortItsPodListensOnIntoTheGuestAtThatPort(t *t
 	}
 	defer c.Close()
 	c.Write([]byte("request")) // a client that knows nothing of the relay: it names no port
-	if got, want := within(t, took, "connection in the guest"), string([]byte{byte(port >> 8), byte(port)})+string(frame("request")); got != want {
-		t.Fatalf("the guest took %q: want port %d and the request, in frames", got, port)
+	if got, want := within(t, took, "connection in the guest"), fmt.Sprintf("%d %s%s", inboundPort, []byte{byte(port >> 8), byte(port)}, frame("request")); got != want {
+		t.Fatalf("the guest took %q: want it at vsock port %d, then port %d and the request, in frames", got, inboundPort, port)
 	}
 }
 

@@ -20,8 +20,11 @@ they share a network and have a DNS record. Each reads its siblings' names from 
 reads only with capture (below). An init container runs `vsock-egress redirect` once, as root with
 `NET_ADMIN`: it makes `198.18.0.0/15` the VM's own, where each sibling has an address in `198.18.0.0/16`, and a datagram
 or a ping to one fails where it is sent (`EPERM`). A sibling's connection arrives at `198.19.0.1`, the VM's own address,
-from `198.19.0.2`, whichever sibling made it: a server takes it if it listens on every address or on that one, and not
-on `127.0.0.1` alone, where the service's own names lead. Every such VM has those two addresses, so one a program reads
+from `198.19.0.2`, whichever sibling made it, and any other pod's from `198.19.0.3`: a server takes either if it listens
+on every address or on that one, and not on `127.0.0.1` alone, where the service's own names lead. The pod's worker
+takes a connection for a sibling's when it comes from the last address the sibling's name led to, even once the name
+leads nowhere, as for a pod that is not ready: one from a sibling whose name has not yet answered arrives as any other
+pod's. Every such VM has those three addresses, so one a program reads
 from its own machine leads a sibling that is handed it back to itself: hand siblings names. No server there can listen
 on every address at port 3128, which the forwarder holds on `127.0.0.1`. A connection to a port with no server, or to an
 address of `198.18.0.0/16` that is no sibling's, is accepted and then reset: a readiness check has to exchange data. The

@@ -49,6 +49,8 @@ type worker struct {
 	keyless   atomic.Int64 // fetches of the key that failed since the last report
 	unreached atomic.Int64 // streams that did not reach a sibling's worker since the last report
 	unentered atomic.Int64 // connections made to the pod that the guest did not take since the last report
+
+	takesOthers atomic.Bool // the guest took a connection at otherPort: its forwarder is no earlier build's, so a later failure there is no cue to use inboundPort
 }
 
 // target is a place the worker dials for its sandbox, as host:port.
@@ -59,6 +61,7 @@ type target struct {
 	asked      atomic.Pointer[time.Time] // when that was: a Time, whose monotonic reading no step of the node's clock moves
 	again      atomic.Bool               // a dial to its address failed: its name is asked before the next
 	unresolved atomic.Pointer[failedLookup]
+	last       atomic.Pointer[netip.Addr] // addr's address, kept when its name answers that it has none: a pod that is not ready keeps its address
 }
 
 // siblingFresh is the cluster DNS's own time to live for a Service: a sibling's names its pod, whose address another sibling's pod can take once it is replaced, and that one's worker would answer.
@@ -331,7 +334,16 @@ func (w *worker) arriveAt(c net.Conn, at uint16) {
 	}
 	tcp.SetReadBuffer(proxyBuffer)
 	tcp.SetWriteBuffer(proxyBuffer)
-	g, err := guestDial(w.vsock, inboundPort)
+	inbound := uint32(inboundPort)
+	if at == 0 && !w.fromSibling(tcp) {
+		inbound = otherPort
+	}
+	g, err := guestDial(w.vsock, inbound)
+	if inbound == otherPort && err == nil {
+		w.takesOthers.Store(true)
+	} else if inbound == otherPort && !w.takesOthers.Load() { // a forwarder of an earlier build serves inboundPort alone
+		g, err = guestDial(w.vsock, inboundPort)
+	}
 	if err == nil {
 		key := make([]byte, keySize)
 		if _, err = io.ReadFull(g, key); err == nil && !w.holds(key) {
@@ -353,8 +365,45 @@ func (w *worker) arriveAt(c net.Conn, at uint16) {
 	join(g, tcp, w.pace, w.stall)
 }
 
+// fromSibling reports whether c comes from the address a sibling's name last led to in the cluster's DNS: never by what c sends.
+func (w *worker) fromSibling(c *net.TCPConn) bool {
+	peer := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap() // a dual-stack socket gives an IPv4 peer mapped into IPv6
+	matched := make(chan bool, len(w.siblings))
+	for _, t := range w.siblings { // all at once: a name that does not answer holds the connection for its own lookup alone
+		go func() {
+			w.resolve(t)
+			last := t.last.Load()
+			matched <- last != nil && *last == peer
+		}()
+	}
+	for range w.siblings {
+		if <-matched {
+			return true
+		}
+	}
+	return false
+}
+
 // dial connects to t. A failed dial has its name asked again, once a second at most: a replaced pod has another address, and neither a target that is down nor a name that does not resolve may cost a lookup a stream.
 func (w *worker) dial(t *target) (net.Conn, error) {
+	addr, err := w.resolve(t)
+	if err != nil {
+		return nil, err
+	}
+	c, err := net.DialTimeout("tcp", *addr, dialWait)
+	if err != nil {
+		if w.now().Sub(*t.asked.Load()) >= time.Second {
+			t.again.Store(true)
+		}
+		return nil, err
+	}
+	c.(*net.TCPConn).SetReadBuffer(proxyBuffer)
+	c.(*net.TCPConn).SetWriteBuffer(proxyBuffer)
+	return c, nil
+}
+
+// resolve is the address t's name leads to, asked again once it is stale or a dial to it failed.
+func (w *worker) resolve(t *target) (*string, error) {
 	addr := t.addr.Load()
 	if addr == nil || t.again.Load() || t.fresh > 0 && w.now().Sub(*t.asked.Load()) >= t.fresh { // under no lock: streams that ask during a lookup share it, each for its own wait at most
 		host, port, err := net.SplitHostPort(t.name)
@@ -380,7 +429,8 @@ func (w *worker) dial(t *target) (net.Conn, error) {
 					addr = nil
 				}
 			} else {
-				found, asked := net.JoinHostPort(ips[0].String(), port), w.now()
+				found, asked, last := net.JoinHostPort(ips[0].String(), port), w.now(), ips[0].Unmap()
+				t.last.Store(&last)
 				t.asked.Store(&asked)
 				t.again.Store(false)
 				t.addr.CompareAndSwap(addr, &found) // an answer that came meanwhile is the newer one
@@ -392,16 +442,7 @@ func (w *worker) dial(t *target) (net.Conn, error) {
 			return nil, failed.err
 		}
 	}
-	c, err := net.DialTimeout("tcp", *addr, dialWait)
-	if err != nil {
-		if w.now().Sub(*t.asked.Load()) >= time.Second {
-			t.again.Store(true)
-		}
-		return nil, err
-	}
-	c.(*net.TCPConn).SetReadBuffer(proxyBuffer)
-	c.(*net.TCPConn).SetWriteBuffer(proxyBuffer)
-	return c, nil
+	return addr, nil
 }
 
 // holds reports whether key is the forwarder's, which a worker fetches once, asking at most once a second: whoever holds the guest's key port later cannot give it another.

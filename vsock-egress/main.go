@@ -14,6 +14,7 @@ const (
 	canaryPort    = 3131 // check and canary meet on this vsock port, both ways
 	siblingPort   = 3132 // the sandbox dials this vsock port on the node, once for each connection to a sibling service
 	inboundPort   = 3133 // the sandbox serves this vsock port to the node, once for each connection made to its pod
+	otherPort     = 3135 // and this one in its place for a connection the node can't show one of the pod's siblings made
 	forwarderPort = 3128 // the forwarder's port in the sandbox: its programs' HTTP proxy, where redirect and capture send their connections and, over UDP, their lookups
 	relayPort     = 3134 // a worker serves this TCP port in its pod's network namespace to the workers of the pod's siblings
 	hostCID       = 2

@@ -90,8 +90,12 @@
   or its `ports` where it declares them. Not carried: UDP and ICMP, which fail where
   they are sent, so a service whose `ports` are all UDP gets no name. A server takes its
   siblings' connections at `198.19.0.1`, so it must listen on every address or on that
-  one, and sees each come from `198.19.0.2`. Every such pod has those two addresses:
-  hand a sibling a name, since an address a pod reads from its own machine leads the
+  one, and sees each come from `198.19.0.2`, and any other pod's from `198.19.0.3`. The
+  pod's worker takes a connection for a sibling's when it comes from the last address
+  the sibling's name led to, even once the name leads nowhere, as for a pod that is not
+  ready: one from a sibling whose name has not yet answered arrives as any other pod's.
+  Every such pod has those three addresses: hand a sibling a name, since an address a
+  pod reads from its own machine leads the
   sibling to itself. A connection to a port with no server behind it is accepted and
   then reset: a readiness check has to exchange data. A pod holds 64 connections to its
   siblings and its proxy at once, and takes 64 from its siblings. A program that uses
@@ -123,8 +127,7 @@
   connection the proxy refuses or cannot place is accepted and then reset. Such a pod
   runs the redirect's init container with the command `vsock-egress capture`: admit it
   as you admit `redirect`, with the pod's `dnsPolicy: None`. The chart refuses a
-  captured pod in a release where a service has `additionalDnsRecords`. The chart
-  refuses a service that declares UDP port 3128 on a pod that runs the forwarder.
+  service that declares UDP port 3128 on a pod that runs the forwarder.
 - Add `additionalResourceDnsRecords`: a Service that `additionalResources` adds as
   `{{ template "agentEnv.fullname" $ }}-<name>` resolves from within the agent
   environment as `$AGENT_ENV-<name>` once the value lists `<name>`.

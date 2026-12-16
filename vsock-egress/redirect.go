@@ -23,6 +23,8 @@ var (
 	deliverTo = netip.MustParseAddr("198.19.0.1")
 	// arriveFrom is where the forwarder dials deliverTo from: at its own address a server would take a sibling for a program of its own machine (Apache's Require local).
 	arriveFrom = netip.MustParseAddr("198.19.0.2")
+	// otherFrom is where it dials deliverTo from for a caller the node can't show is a sibling, so a server tells the two apart.
+	otherFrom = netip.MustParseAddr("198.19.0.3")
 	// nameRange is the part of the other half whose addresses stand for the names a captured sandbox looks up.
 	nameRange = netip.MustParsePrefix("198.19.128.0/17")
 	// resolver is where the chart's resolv.conf sends a sandbox's lookups: the DNS sidecar's place in a pod with a network card.

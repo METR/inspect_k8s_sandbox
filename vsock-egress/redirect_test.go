@@ -509,8 +509,8 @@ func TestSiblingsConnectionReachesAServerOnEveryAddressAfterTheKey(t *testing.T)
 		t.Fatal(err)
 	}
 	// The node's side of one sibling's connection: it reads the key, then names the port.
-	arrive := func(named string) *os.File {
-		c, err := vsockDial(unix.VMADDR_CID_LOCAL, inboundPort)
+	arrive := func(at uint32, named string) *os.File {
+		c, err := vsockDial(unix.VMADDR_CID_LOCAL, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -524,7 +524,7 @@ func TestSiblingsConnectionReachesAServerOnEveryAddressAfterTheKey(t *testing.T)
 		return c
 	}
 
-	arrive("\x1f\x40") // port 8000
+	arrive(inboundPort, "\x1f\x40") // port 8000
 	got := within(t, everywhere, "connection to the server on every address")
 	got.SetDeadline(time.Now().Add(budget))
 	request := make([]byte, len("request"))
@@ -534,8 +534,13 @@ func TestSiblingsConnectionReachesAServerOnEveryAddressAfterTheKey(t *testing.T)
 	if at, from := got.LocalAddr().(*net.TCPAddr).IP.String(), got.RemoteAddr().(*net.TCPAddr).IP.String(); at != "198.19.0.1" || from != "198.19.0.2" {
 		t.Fatalf("the server took its sibling's connection at %v from %v: want at 198.19.0.1 from 198.19.0.2, as the README says", at, from)
 	}
-	arrive("\x1f\x42") // port 8002, while the first is open
+	arrive(inboundPort, "\x1f\x42") // port 8002, while the first is open
 	within(t, second, "connection from a second sibling")
+	// A connection the node can't show a sibling made comes from another address, so a server can tell the two apart.
+	arrive(otherPort, "\x1f\x42")
+	if from := within(t, second, "connection from no sibling").RemoteAddr().(*net.TCPAddr).IP.String(); from != "198.19.0.3" {
+		t.Fatalf("a connection the node could not show a sibling made came from %v: want 198.19.0.3", from)
+	}
 	// The address the sandbox calls its own is no sibling's: a connection it makes there reaches its own server.
 	addrs, _ := net.InterfaceAddrs()
 	for _, addr := range addrs {
@@ -550,7 +555,7 @@ func TestSiblingsConnectionReachesAServerOnEveryAddressAfterTheKey(t *testing.T)
 	}
 
 	// As on a pod with a network card, where a sibling reaches no server that listens on 127.0.0.1 alone.
-	if _, err := io.Copy(io.Discard, arrive("\x1f\x41")); errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err := io.Copy(io.Discard, arrive(inboundPort, "\x1f\x41")); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal("a connection to port 8001 was neither delivered nor closed")
 	}
 }
