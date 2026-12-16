@@ -59,8 +59,10 @@ spec:
       {{- $siblings := include "agentEnv.siblings" (dict "root" $ "name" $name) | fromJsonArray }}
       {{- $aliases := list }}
       {{- $carried := list }}
+      {{- $reached := list }}
       {{- range $siblings }}
       {{- if .named }}
+      {{- $reached = append $reached .service }}
       {{- $fullname := printf "%s-%s" (include "agentEnv.fullname" $) .service }}
       {{- $carried = append $carried (printf "%s=%s.%s.svc.cluster.local." .address $fullname $.Release.Namespace) }}
       {{- $aliases = append $aliases (dict "ip" .address "of" .service "hostnames" (concat (list .service $fullname) ((get $.Values.services .service).additionalDnsRecords | default list))) }}
@@ -128,11 +130,12 @@ spec:
       {{- $aliases = prepend $aliases (dict "ip" "127.0.0.1" "of" $name "hostnames" (concat (list $name (printf "%s-%s" (include "agentEnv.fullname" $) $name)) ($service.additionalDnsRecords | default list))) }}
       {{- end }}
       {{- if $captured }}
-      {{- /* Every name of the release: the forwarder answers one from the file, so a service the pod can't reach leads to no sibling's address, not the internet. */}}
-      {{- $reached := list }}{{ range $siblings }}{{ if .named }}{{ $reached = append $reached .service }}{{ end }}{{ end }}
+      {{- /* A service the pod can't reach is listed at its own address, which the node refuses from this pod: the forwarder answers a listed name from the file, so no name of the release goes to the internet. */}}
+      {{- $index := 0 }}
       {{- range $other, $its := $.Values.services }}
+      {{- $index = add1 $index }}
       {{- if and (ne $other $name) (not (has $other $reached)) (include "shouldCreateDnsRecord" $its) }}
-      {{- $aliases = append $aliases (dict "ip" "198.18.0.0" "of" $other "hostnames" (concat (list $other (printf "%s-%s" (include "agentEnv.fullname" $) $other)) ($its.additionalDnsRecords | default list))) }}
+      {{- $aliases = append $aliases (dict "ip" (printf "198.18.%d.%d" (div $index 256) (mod $index 256)) "of" $other "hostnames" (concat (list $other (printf "%s-%s" (include "agentEnv.fullname" $) $other)) ($its.additionalDnsRecords | default list))) }}
       {{- end }}
       {{- end }}
       {{- end }}

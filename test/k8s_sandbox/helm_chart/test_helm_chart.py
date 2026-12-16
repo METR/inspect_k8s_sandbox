@@ -1815,7 +1815,7 @@ def test_a_captured_pod_with_siblings_runs_capture_and_they_run_redirect(
     }
 
 
-def test_a_captured_pod_lists_a_siblings_additional_dns_records_too(
+def test_a_captured_pod_lists_every_name_of_the_release(
     chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
 ) -> None:
     # Its forwarder answers a lookup of a name /etc/hosts lists from the file.
@@ -1824,18 +1824,29 @@ def test_a_captured_pod_lists_a_siblings_additional_dns_records_too(
         test_resources_dir,
         f"annotations.{_NO_CARD},{_CAPTURED[0]}",
         "egressCapture=true,services.game.additionalDnsRecords={game.test},"
-        "services.hidden.additionalDnsRecords={hidden.test}",
+        "services.hidden.additionalDnsRecords={hidden.test,game.test}",
     )
 
-    # `hidden` and `offline`, off its networks, get an address no sibling holds.
-    assert [
-        (alias["ip"], alias["hostnames"][0], alias["hostnames"][2:])
-        for alias in pods["default"]["spec"]["hostAliases"][1:]
-    ] == [
-        ("198.18.0.2", "game", ["game.test"]),
-        ("198.18.0.0", "hidden", ["hidden.test"]),
-        ("198.18.0.0", "offline", []),
-    ]
+    aliases = pods["default"]["spec"]["hostAliases"]
+    listed: dict[str, str] = {}
+    for alias in aliases:
+        for name in alias["hostnames"]:
+            listed.setdefault(name, alias["ip"])  # the first line wins
+    assert listed == {
+        name: address
+        for service, address, records in [
+            ("default", "127.0.0.1", []),
+            ("game", "198.18.0.2", ["game.test"]),  # `hidden` lists it after
+            ("hidden", "198.18.0.3", ["hidden.test"]),
+            ("offline", "198.18.0.4", []),
+        ]
+        for name in [service, f"agent-env-my-release-{service}", *records]
+    }
+    # Off this pod's networks, `hidden` is at an address the node refuses from it.
+    assert "198.18.0.3=" in pods["game"]["metadata"]["annotations"][_SIBLINGS]
+    assert "198.18.0.3" not in pods["default"]["metadata"]["annotations"][_SIBLINGS]
+    # Kubernetes keys a pod's host aliases by address.
+    assert len({alias["ip"] for alias in aliases}) == len(aliases)
 
 
 def _peers_with_no_policy(

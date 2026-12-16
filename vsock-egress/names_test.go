@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func answered(t *testing.T, n *names, name string, kind dnsmessage.Type) (dnsmes
 
 func TestLookupGetsANamesOwnAddressAndNoneOfIPv6(t *testing.T) {
 	n := newNames("")
+	n.hosts = os.DevNull
 	_, first := answered(t, n, "example.com.", dnsmessage.TypeA)
 	_, again := answered(t, n, "EXAMPLE.com.", dnsmessage.TypeA)
 	_, other := answered(t, n, "example.org.", dnsmessage.TypeA)
@@ -66,10 +68,10 @@ func TestLookupGetsANamesOwnAddressAndNoneOfIPv6(t *testing.T) {
 }
 
 func TestLookupOfANameInTheHostsFileGetsItsAddressThere(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "hosts")
-	// As the kubelet writes it: its own lines, then the release's names (hostAliases), each sibling's at its stand-in address.
+	dir := t.TempDir()
+	file := filepath.Join(dir, "hosts")
 	written := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n10.0.0.9\tagent-0.example\n\n# Entries added by HostAliases.\n" +
-		"127.0.0.1\tdefault\tagent-env-1-default\n198.18.0.3\tgame\tagent-env-1-game\tPasteBin.com\n198.18.0.4\tpastebin.com # the first line wins\n"
+		"127.0.0.1\tdefault\tagent-env-1-default\n198.18.0.3\tgame\tagent-env-1-game\tpastebin.com\n198.18.0.4\tpastebin.com # the first line wins\n"
 	if err := os.WriteFile(file, []byte(written), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,20 +82,25 @@ func TestLookupOfANameInTheHostsFileGetsItsAddressThere(t *testing.T) {
 			t.Fatalf("a lookup of %s got %v: want %s, its address in the file", name, records, want)
 		}
 	}
-	// A name the file doesn't give, or gives an address outside the pod and its siblings, stays the proxy's to reach, until a line a service appends gives it one.
+	// Unlisted, or listed at an address that is neither the pod's nor a sibling's: the proxy's to reach.
 	for _, name := range []string{"late.example.", "agent-0.example."} {
 		if _, records := answered(t, n, name, dnsmessage.TypeA); len(records) != 1 || !nameRange.Contains(netip.AddrFrom4(records[0].Body.(*dnsmessage.AResource).A)) {
 			t.Fatalf("a lookup of %s got %v: want an address of %v", name, records, nameRange)
 		}
 	}
-	if err := os.WriteFile(file, []byte(written+"198.18.0.3\tlate.example\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(written+"198.18.0.3\tLate.Example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, records := answered(t, n, "late.example.", dnsmessage.TypeA); len(records) != 1 || netip.AddrFrom4(records[0].Body.(*dnsmessage.AResource).A).String() != "198.18.0.3" {
 		t.Fatalf("once appended, a lookup of late.example got %v: want 198.18.0.3", records)
 	}
-	// Unread, the file may list the name: a stand-in would send it to the internet.
-	n.hosts = filepath.Join(t.TempDir(), "missing")
+	if err := os.WriteFile(file, []byte(strings.Repeat("#", hostsLimit)+"\n198.18.0.3\tlate.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, records := answered(t, n, "late.example.", dnsmessage.TypeA); code != dnsmessage.RCodeServerFailure || len(records) != 0 {
+		t.Fatalf("with the name past the hosts file's limit a lookup got code %v and %v: want a failure, and no address", code, records)
+	}
+	n.hosts = filepath.Join(dir, "missing")
 	if code, records := answered(t, n, "pastebin.com.", dnsmessage.TypeA); code != dnsmessage.RCodeServerFailure || len(records) != 0 {
 		t.Fatalf("with no hosts file a lookup got code %v and %v: want a failure, and no address", code, records)
 	}
@@ -126,6 +133,7 @@ func TestLookupConnectionAnswersEachQuestionSentOnIt(t *testing.T) {
 
 func TestAddressGoesToAnotherNameOnlyOnceItsOwnWasNotUsedForAWhile(t *testing.T) {
 	n, now := newNames(""), time.Now()
+	n.hosts = os.DevNull
 	n.now = func() time.Time { now = now.Add(time.Microsecond); return now } // each use after the one before
 	first, _ := n.address("first.example")
 	second, _ := n.address("second.example")
@@ -158,6 +166,7 @@ func TestAddressGoesToAnotherNameOnlyOnceItsOwnWasNotUsedForAWhile(t *testing.T)
 func TestNameGetsNoAddressWhoseCountCannotBeKept(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "gone")
 	n := newNames(filepath.Join(gone, "names"))
+	n.hosts = os.DevNull
 	// Given out all the same, a forwarder started again would give the address to another name.
 	if code, records := answered(t, n, "example.com.", dnsmessage.TypeA); code != dnsmessage.RCodeServerFailure || len(records) != 0 {
 		t.Fatalf("with nowhere to keep the count of addresses given, a name got code %v and %v: want a failure, and no address", code, records)
