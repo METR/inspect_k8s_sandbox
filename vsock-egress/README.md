@@ -19,12 +19,12 @@ In a release whose `egressForwarderImage` is set, the pods with no network devic
 they share a network and have a DNS record. Each reads its siblings' names from its `/etc/hosts`, which a DNS lookup
 reads only with capture (below). An init container runs `vsock-egress redirect` once, as root with
 `NET_ADMIN`: it makes `198.18.0.0/15` the VM's own, where each sibling has an address in `198.18.0.0/16`, and a datagram
-or a ping to one fails where it is sent (`EPERM`). A sibling's connection arrives at `198.19.0.1`, the VM's own address,
-from `198.19.0.2`, whichever sibling made it, and any other pod's from `198.19.0.3`: a server takes either if it listens
-on every address or on that one, and not on `127.0.0.1` alone, where the service's own names lead. The pod's worker
-takes a connection for a sibling's when it comes from the last address the sibling's name led to, even once the name
-leads nowhere, as for a pod that is not ready: one from a sibling whose name has not yet answered arrives as any other
-pod's. Every such VM has those three addresses, so one a program reads
+or a ping to one fails where it is sent (`EPERM`). A connection that another pod's worker makes to port 3134 of the pod
+arrives at `198.19.0.1`, the VM's own address: from `198.19.0.2` if it comes from the last address the name of one of
+the pod's siblings led to, even once the name leads nowhere, as for a pod that is not ready, and otherwise from
+`198.19.0.3`, as from a pod of the release with no DNS record, or a sibling whose name has not yet led to its current
+address. A server takes either if it listens on every address or on that one, and not on `127.0.0.1` alone, where the
+service's own names lead. Every such VM has those three addresses, so one a program reads
 from its own machine leads a sibling that is handed it back to itself: hand siblings names. No server there can listen
 on every address at port 3128, which the forwarder holds on `127.0.0.1`. A connection to a port with no server, or to an
 address of `198.18.0.0/16` that is no sibling's, is accepted and then reset: a readiness check has to exchange data. The
@@ -40,7 +40,7 @@ built, on a pod with no network device, and refuse exec into it.
 
 A pod with no network device that carries the annotation `inspect-k8s-sandbox/ingress-listen` is reached from outside
 its release too: its worker takes a connection on the port the annotation names (1024 to 65535 other than 3128 and 3134)
-and hands it to the same port in the sandbox, at `198.19.0.1` as a sibling's, under the same five-minute bounds: its
+and hands it to the same port in the sandbox, at `198.19.0.1` from `198.19.0.2` as a sibling's, under the same five-minute bounds: its
 server must listen on every address or on that one. Such a pod runs the forwarder, which holds `127.0.0.1:3128` there
 too, and the redirect, with or without siblings. The chart adds no network policy for that port: the release's ingress
 policies apply to it as to the pod's other ports, and yours says who else reaches it. A connection made before the

@@ -341,7 +341,7 @@ func (w *worker) arriveAt(c net.Conn, at uint16) {
 	g, err := guestDial(w.vsock, inbound)
 	if inbound == otherPort && err == nil {
 		w.takesOthers.Store(true)
-	} else if inbound == otherPort && !w.takesOthers.Load() { // a forwarder of an earlier build serves inboundPort alone
+	} else if inbound == otherPort && !w.takesOthers.Load() && errors.Is(err, io.EOF) { // Firecracker closes without a word on a port nothing listens on: a forwarder of an earlier build serves inboundPort alone
 		g, err = guestDial(w.vsock, inboundPort)
 	}
 	if err == nil {
@@ -430,10 +430,11 @@ func (w *worker) resolve(t *target) (*string, error) {
 				}
 			} else {
 				found, asked, last := net.JoinHostPort(ips[0].String(), port), w.now(), ips[0].Unmap()
-				t.last.Store(&last)
 				t.asked.Store(&asked)
 				t.again.Store(false)
-				t.addr.CompareAndSwap(addr, &found) // an answer that came meanwhile is the newer one
+				if t.addr.CompareAndSwap(addr, &found) { // an answer that came meanwhile is the newer one, and last stays its address
+					t.last.Store(&last)
+				}
 				addr = &found
 			}
 		}

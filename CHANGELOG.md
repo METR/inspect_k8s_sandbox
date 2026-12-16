@@ -90,12 +90,10 @@
   or its `ports` where it declares them. Not carried: UDP and ICMP, which fail where
   they are sent, so a service whose `ports` are all UDP gets no name. A server takes its
   siblings' connections at `198.19.0.1`, so it must listen on every address or on that
-  one, and sees each come from `198.19.0.2`, and any other pod's from `198.19.0.3`. The
-  pod's worker takes a connection for a sibling's when it comes from the last address
-  the sibling's name led to, even once the name leads nowhere, as for a pod that is not
-  ready: one from a sibling whose name has not yet answered arrives as any other pod's.
-  Every such pod has those three addresses: hand a sibling a name, since an address a
-  pod reads from its own machine leads the
+  one, and sees each come from `198.19.0.2` once its name has led to its current
+  address, and any other pod's connection from `198.19.0.3`. Every such pod has those
+  three addresses: hand a sibling a name, since an address a pod reads from its own
+  machine leads the
   sibling to itself. A connection to a port with no server behind it is accepted and
   then reset: a readiness check has to exchange data. A pod holds 64 connections to its
   siblings and its proxy at once, and takes 64 from its siblings. A program that uses
