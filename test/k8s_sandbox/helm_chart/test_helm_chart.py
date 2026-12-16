@@ -1815,21 +1815,32 @@ def test_a_captured_pod_with_siblings_runs_capture_and_they_run_redirect(
     }
 
 
-def test_a_captured_pod_is_refused_beside_a_service_with_additional_dns_records(
-    chart_dir: pathlib.Path,
+def test_a_captured_pod_lists_every_name_of_the_release(
+    chart_dir: pathlib.Path, test_resources_dir: pathlib.Path
 ) -> None:
-    # Whichever service's: the captured pod would look the name up on the internet.
-    with pytest.raises(subprocess.CalledProcessError) as exc_info:
-        _run_helm_template(
-            chart_dir,
-            set_str=(
-                "egressForwarderImage=vsock-egress:1,egressCapture=true,"
-                "services.other.image=other:1,services.other.networkIsolated=true,"
-                "services.other.additionalDnsRecords={site.test}"
-            ),
-            set_string=",".join(_CAPTURED),
-        )
-    assert "services.other.additionalDnsRecords" in exc_info.value.stderr
+    # Its forwarder answers a lookup of a name /etc/hosts lists from the file.
+    pods, _ = _sibling_pods(
+        chart_dir,
+        test_resources_dir,
+        ",".join(_CAPTURED),
+        "egressCapture=true,services.game.additionalDnsRecords={game.test},"
+        "services.hidden.additionalDnsRecords={hidden.test,game.test}",
+    )
+
+    def listed(service: str, address: str, *records: str) -> dict[str, Any]:
+        names = [service, f"agent-env-my-release-{service}", *records]
+        return {"ip": address, "hostnames": names}
+
+    # The first line that lists a name wins: `game.test` is `game`'s.
+    assert pods["default"]["spec"]["hostAliases"] == [
+        listed("default", "127.0.0.1"),
+        listed("game", "198.18.0.2", "game.test"),
+        listed("hidden", "198.18.0.3", "hidden.test", "game.test"),
+        listed("offline", "198.18.0.4"),
+    ]
+    # Off this pod's networks, `hidden` is at an address the node refuses from it.
+    assert "198.18.0.3=" in pods["game"]["metadata"]["annotations"][_SIBLINGS]
+    assert "198.18.0.3" not in pods["default"]["metadata"]["annotations"][_SIBLINGS]
 
 
 def _peers_with_no_policy(

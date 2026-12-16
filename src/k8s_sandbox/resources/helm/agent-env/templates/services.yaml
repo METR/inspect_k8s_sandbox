@@ -59,8 +59,10 @@ spec:
       {{- $siblings := include "agentEnv.siblings" (dict "root" $ "name" $name) | fromJsonArray }}
       {{- $aliases := list }}
       {{- $carried := list }}
+      {{- $reached := list }}
       {{- range $siblings }}
       {{- if .named }}
+      {{- $reached = append $reached .service }}
       {{- $fullname := printf "%s-%s" (include "agentEnv.fullname" $) .service }}
       {{- $carried = append $carried (printf "%s=%s.%s.svc.cluster.local." .address $fullname $.Release.Namespace) }}
       {{- $aliases = append $aliases (dict "ip" .address "of" .service "hostnames" (concat (list .service $fullname) ((get $.Values.services .service).additionalDnsRecords | default list))) }}
@@ -80,7 +82,6 @@ spec:
       {{- $forwarder := or $egressProxy $relayed }}
       {{- /* With egressCapture the pod's every connection and lookup goes to its forwarder: a network device's own routes would not survive that. */}}
       {{- $captured := and $egressProxy $.Values.egressCapture $noCard }}
-      {{- if $captured }}{{ range $other, $its := $.Values.services }}{{ if $its.additionalDnsRecords }}{{ fail (printf "services.%s.additionalDnsRecords: with egressCapture the pod of services.%s could reach these names on the internet, not at the service: remove them, or the value" $other $name) }}{{ end }}{{ end }}{{ end }}
       {{- /* The forwarder holds the port over UDP in every pod it runs in, and over TCP in one its siblings come to. */}}
       {{- range $service.ports }}
       {{- $protocol := default "TCP" .protocol | upper }}
@@ -127,6 +128,16 @@ spec:
       {{- if and $noCard (include "shouldCreateDnsRecord" $service) }}
       {{- /* No sidecar answers there, so the service's names lead to the pod itself. */}}
       {{- $aliases = prepend $aliases (dict "ip" "127.0.0.1" "of" $name "hostnames" (concat (list $name (printf "%s-%s" (include "agentEnv.fullname" $) $name)) ($service.additionalDnsRecords | default list))) }}
+      {{- end }}
+      {{- if $captured }}
+      {{- /* A service the pod can't reach is listed at its own address, which the node refuses from this pod: the forwarder answers a listed name from the file, so no name of the release goes to the internet. */}}
+      {{- $index := 0 }}
+      {{- range $other, $its := $.Values.services }}
+      {{- $index = add1 $index }}
+      {{- if and (ne $other $name) (not (has $other $reached)) (include "shouldCreateDnsRecord" $its) }}
+      {{- $aliases = append $aliases (dict "ip" (printf "198.18.%d.%d" (div $index 256) (mod $index 256)) "of" $other "hostnames" (concat (list $other (printf "%s-%s" (include "agentEnv.fullname" $) $other)) ($its.additionalDnsRecords | default list))) }}
+      {{- end }}
+      {{- end }}
       {{- end }}
       {{- with $aliases }}
       hostAliases:

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 )
 
@@ -127,6 +128,7 @@ func TestForwarderWhoseWorkerDoesNotListenIsNotReady(t *testing.T) {
 func keyedForwarder(host, port uint32) *forwarder {
 	f := newForwarder(host, port)
 	rand.Read(f.key[:])
+	f.names.hosts = os.DevNull // not this machine's: a test's lookups get addresses of nameRange
 	return f
 }
 
@@ -434,6 +436,26 @@ func TestForwardAnswersLookupsAtItsProxyPort(t *testing.T) {
 	}}
 	if got, err := asks.LookupHost(ctx, "example.com"); err != nil || len(got) != 1 || !nameRange.Contains(netip.MustParseAddr(got[0])) {
 		t.Fatalf("example.com, asked of forward at %v, resolved to %v, %v: want one address of %v", addr, got, err, nameRange)
+	}
+	// Asked raw, since Go's resolver reads /etc/hosts itself: a name listed there, as the release's are, gets its address.
+	c, err := net.Dial("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(budget))
+	question := dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("localhost."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	packed, err := question.Pack()
+	if err == nil {
+		_, err = c.Write(packed)
+	}
+	reply, n := make([]byte, 512), 0
+	if err == nil {
+		n, err = c.Read(reply)
+	}
+	var answer dnsmessage.Message
+	if err != nil || answer.Unpack(reply[:n]) != nil || len(answer.Answers) != 1 || answer.Answers[0].Body.(*dnsmessage.AResource).A != [4]byte{127, 0, 0, 1} {
+		t.Fatalf("localhost, asked of forward at %v, got %v, %v: want 127.0.0.1, its address in /etc/hosts", addr, answer.Answers, err)
 	}
 	// Beside the key, which outlives the forwarder: one started again finds there how many addresses were given.
 	if _, err := os.Stat(key + ".names"); err != nil {

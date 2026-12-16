@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -16,9 +17,14 @@ import (
 // nameTTL is how long a client may keep an answer: short, so that one a forwarder started again no longer knows is asked for again.
 const nameTTL = 5 * time.Second
 
+// hostsLimit is the most of the hosts file a lookup reads: root in the sandbox can write the file, and one loop answers
+// every lookup sent over UDP.
+const hostsLimit = 1 << 20
+
 // names gives each name the sandbox looks up an address of nameRange and tells a connection to that address which name it was for.
 type names struct {
 	mu     sync.Mutex
+	hosts  string // the pod's hosts file, read at each lookup
 	byName map[string]*alias
 	byAddr map[netip.Addr]string
 	next   uint32    // addresses given out since the pod started, by this forwarder and any before it
@@ -93,12 +99,15 @@ func (n *names) named(addr netip.Addr) string {
 	return name
 }
 
-// carried says whether a proxy would take name: it has a dot, and nothing that could end the line that asks for it.
-func carried(name string) bool {
-	return strings.Contains(name, ".") && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == ""
+// plain says whether name is only ASCII letters, digits, `-`, `_` and dots: nothing that could end the line that asks a
+// proxy for it, and nothing that lowers differently as text.
+func plain(name string) bool {
+	return strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == ""
 }
 
-// answer is the reply to a DNS question: an address of nameRange for the A record of a name a proxy would take, and no record for any other.
+// answer is the reply to a DNS question: for the A record of a name the hosts file lists, the file's address; else, for
+// one a proxy would take (it has a dot), an address of nameRange; no record for any other; and a server failure while the
+// file can't be read whole or nameRange has no room.
 func (n *names) answer(question []byte) []byte {
 	var parser dnsmessage.Parser
 	header, err := parser.Start(question)
@@ -111,10 +120,17 @@ func (n *names) answer(question []byte) []byte {
 	}
 	said := dnsmessage.Header{ID: header.ID, Response: true, RecursionDesired: header.RecursionDesired, RecursionAvailable: true}
 	var addr netip.Addr
-	if name := strings.TrimSuffix(asked.Name.String(), "."); asked.Class == dnsmessage.ClassINET && asked.Type == dnsmessage.TypeA && carried(name) {
-		var room bool
-		if addr, room = n.address(strings.ToLower(name)); !room { // lowered once it is all ASCII: as text, a Kelvin sign is a k
-			said.RCode = dnsmessage.RCodeServerFailure
+	if name := strings.TrimSuffix(asked.Name.String(), "."); asked.Class == dnsmessage.ClassINET && asked.Type == dnsmessage.TypeA && plain(name) {
+		lowered := strings.ToLower(name) // once it is all ASCII: as text, a Kelvin sign is a k
+		if held, listed, err := lookupHosts(n.hosts, lowered); listed {
+			addr = held
+		} else if err != nil {
+			said.RCode = dnsmessage.RCodeServerFailure // unread, the file may list the name: an address of nameRange would send it to the internet
+		} else if strings.Contains(name, ".") {
+			var room bool
+			if addr, room = n.address(lowered); !room {
+				said.RCode = dnsmessage.RCodeServerFailure
+			}
 		}
 	}
 	reply := dnsmessage.NewBuilder(nil, said)
@@ -130,6 +146,40 @@ func (n *names) answer(question []byte) []byte {
 		return nil
 	}
 	return packed
+}
+
+// lookupHosts is the address of the first line of the hosts file that lists name, lowered, at an IPv4 loopback address
+// or one of siblingRange, the addresses the chart writes; listed is false where no such line does.
+func lookupHosts(file, name string) (addr netip.Addr, listed bool, err error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return addr, false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, hostsLimit+1))
+	if err == nil && len(data) > hostsLimit {
+		err = errors.New("the hosts file is past its limit")
+	}
+	if err != nil {
+		return addr, false, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		entry, _, _ := strings.Cut(line, "#")
+		fields := strings.Fields(entry)
+		if len(fields) < 2 {
+			continue
+		}
+		at, err := netip.ParseAddr(fields[0])
+		if err != nil || !at.Is4() || !at.IsLoopback() && !siblingRange.Contains(at) {
+			continue
+		}
+		for _, alias := range fields[1:] {
+			if strings.ToLower(alias) == name {
+				return at, true, nil
+			}
+		}
+	}
+	return addr, false, nil
 }
 
 // converse answers the questions on a connection capture found going to the resolver, each after its length.
