@@ -85,9 +85,6 @@ RAW_READ = 64 << 10  # TCP bytes decrypted between pace checks
 SLICE = RAW_READ // 3 + 1  # to TLS at once: 8 KiB slowed bulk reads, 64 held the loop
 PASS_CPU = 0.002  # CPU seconds after which a pass leaves the rest of them to the next
 SMALL_READS = 8  # a read short of RAW_READ spends one of these; one comes back each ms
-# shortcut for aws/containers-roadmap#2913: drop the gap and the cap with its fix
-MESSAGE_GAP = 0.001
-MESSAGE_SIZE = 64 << 10
 STDIN_WINDOW = 8 << 20  # unwritten stdin in flight, so execd's queue stays small
 PING_EVERY = 15.0
 DEAD_AFTER = 45.0  # no frame at all for this long means the connection is gone
@@ -267,21 +264,16 @@ class _Stdio:
             raise ConnectionResetError("the exec that reaches execd ended")
 
     async def _send(self) -> None:
-        """A message at a time: what is written meanwhile goes in the next ones."""
+        """A message at a time: what is written meanwhile goes in the next one."""
         try:
             while True:
                 await self._written.wait()
                 self._written.clear()
                 while self._out:
-                    data = bytes(self._out[:MESSAGE_SIZE])
-                    del self._out[:MESSAGE_SIZE]
+                    data = bytes(self._out)
+                    self._out.clear()
                     self._taken.set()
                     await self._stdio.send(data)
-                    # A timer takes a busy loop up to three turns a message: yield once.
-                    due = time.monotonic() + MESSAGE_GAP
-                    await asyncio.sleep(0)
-                    if (left := due - time.monotonic()) > 0:
-                        await asyncio.sleep(left)
         except (anyio.BrokenResourceError, anyio.ClosedResourceError):
             self.abort()  # the reader sees the end, as of a port reset under a write
 
