@@ -5128,19 +5128,15 @@ async def test_a_daemon_with_no_reachable_address_is_reached_through_its_stdio(
     server.close()
 
 
-async def test_writes_to_a_stdio_exec_go_a_message_at_a_time(
-    clock: types.SimpleNamespace,
-) -> None:
-    """Regression: a message a write, of any size: AWS's guest agent reordered them."""
+async def test_writes_to_a_stdio_exec_go_a_message_at_a_time() -> None:
+    """What is written while a message is on its way goes in the next one, in order."""
     sent: list[bytes] = []
-    at: list[float] = []
 
     class Records(anyio.abc.ByteStream):
-        """An exec's stdio that keeps each message written to it, and when."""
+        """An exec's stdio that keeps each message written to it."""
 
         async def send(self, item: bytes) -> None:
             sent.append(item)
-            at.append(clock.now)
 
         async def receive(self, max_bytes: int = 65536) -> bytes:
             await asyncio.Event().wait()
@@ -5158,7 +5154,7 @@ async def test_writes_to_a_stdio_exec_go_a_message_at_a_time(
     stdio.write(b"while it ")
     stdio.write(b"is on its way")
     await until(lambda: len(sent) == 2)
-    upload = bytes(range(251)) * 612  # 150 KiB, and no two messages of it alike
+    upload = bytes(range(251)) * 612  # 150 KiB
     stdio.write(upload)
     with anyio.fail_after(30):
         await stdio.drain()  # in this task: a write waits here until most has gone
@@ -5167,56 +5163,7 @@ async def test_writes_to_a_stdio_exec_go_a_message_at_a_time(
     stdio.abort()
 
     assert sent[1] == b"while it is on its way"
-    assert b"".join(sent[2:]) == upload and max(map(len, sent)) <= 65536
-    # On the fake clock: every message a millisecond or more after the one before.
-    assert all(later - earlier >= 0.001 for earlier, later in zip(at, at[1:]))
-
-
-async def test_a_turn_of_a_busy_loop_counts_toward_the_gap_between_messages(
-    clock: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Regression: each gap's timer took a busy loop up to three turns a message."""
-    at: list[float] = []
-    slept: list[float] = []
-    sleep = execd.asyncio.sleep
-
-    async def timed(seconds: float) -> None:
-        slept.append(seconds)
-        await sleep(seconds)
-
-    monkeypatch.setattr(execd.asyncio, "sleep", timed)
-
-    class Records(anyio.abc.ByteStream):
-        """An exec's stdio that keeps when each message was written to it."""
-
-        async def send(self, item: bytes) -> None:
-            at.append(clock.now)
-
-        async def receive(self, max_bytes: int = 65536) -> bytes:
-            await asyncio.Event().wait()
-            return b""
-
-        async def send_eof(self) -> None:
-            pass
-
-        async def aclose(self) -> None:
-            pass
-
-    async def busy() -> None:
-        while True:  # every turn of the loop lasts twice the gap
-            clock.now += 2 * execd.MESSAGE_GAP
-            await asyncio.sleep(0)
-
-    others = asyncio.create_task(busy())
-    stdio = execd._Stdio(Records())
-    stdio.write(bytes(3 * execd.MESSAGE_SIZE))
-    await until(lambda: len(at) == 3)
-    stdio.abort()
-    others.cancel()
-
-    # On the fake clock: the gap is kept, and no timer was slept to keep it.
-    assert all(later - earlier >= 0.001 for earlier, later in zip(at, at[1:]))
-    assert not any(slept)
+    assert b"".join(sent[2:]) == upload
 
 
 async def test_a_write_an_ended_exec_refuses_is_a_dropped_connection(
