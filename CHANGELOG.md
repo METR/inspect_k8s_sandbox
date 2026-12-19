@@ -4,9 +4,10 @@
 
 - `write_file()` and a command's input reach a pod with no network device
   (`inspect-k8s-sandbox/execd: "stdio"`) as fast as its exec carries them, no longer
-  64 KiB a millisecond. **Needs AWS's Nitro Sandboxes runtime from its 2026-12-10 bundle
-  or later** on the pod's node: an earlier runtime reorders or drops exec stdin above
-  about 64 KiB ([aws/containers-roadmap#2913](https://github.com/aws/containers-roadmap/issues/2913)).
+  in 64 KiB pieces a millisecond apart. **Needs AWS's Nitro Sandboxes runtime 0.1.4682.0
+  or later** on the pod's node, as in its `1.36.7/2026-12-16` bundle: an earlier runtime
+  reorders or drops exec stdin above about 64 KiB
+  ([aws/containers-roadmap#2913](https://github.com/aws/containers-roadmap/issues/2913)).
 - Retry `helm install` when a starting Kubernetes API server refuses Helm's release
   record with `not yet ready to handle request`.
 - Fix `exec()`, `read_file()` and `write_file()` failing with `KeyError: 'details'` on
