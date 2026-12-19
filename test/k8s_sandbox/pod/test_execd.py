@@ -5131,12 +5131,15 @@ async def test_a_daemon_with_no_reachable_address_is_reached_through_its_stdio(
 async def test_writes_to_a_stdio_exec_go_a_message_at_a_time() -> None:
     """What is written while a message is on its way goes in the next one, in order."""
     sent: list[bytes] = []
+    first_arrives = asyncio.Event()
 
     class Records(anyio.abc.ByteStream):
         """An exec's stdio that keeps each message written to it."""
 
         async def send(self, item: bytes) -> None:
             sent.append(item)
+            if len(sent) == 1:
+                await first_arrives.wait()  # on its way while the test writes more
 
         async def receive(self, max_bytes: int = 65536) -> bytes:
             await asyncio.Event().wait()
@@ -5153,17 +5156,16 @@ async def test_writes_to_a_stdio_exec_go_a_message_at_a_time() -> None:
     await until(lambda: sent == [b"first"])
     stdio.write(b"while it ")
     stdio.write(b"is on its way")
+    first_arrives.set()
     await until(lambda: len(sent) == 2)
-    upload = bytes(range(251)) * 612  # 150 KiB
+    upload = bytes(range(251)) * 612  # 150 KiB: over drain's 64 KiB, so drain waits
     stdio.write(upload)
     with anyio.fail_after(30):
         await stdio.drain()  # in this task: a write waits here until most has gone
-    assert len(upload) - sum(map(len, sent[2:])) <= 65536
-    await until(lambda: sum(map(len, sent[2:])) == len(upload))
     stdio.abort()
 
     assert sent[1] == b"while it is on its way"
-    assert b"".join(sent[2:]) == upload
+    assert sent[2:] == [upload]
 
 
 async def test_a_write_an_ended_exec_refuses_is_a_dropped_connection(
