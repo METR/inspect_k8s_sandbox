@@ -274,6 +274,7 @@ class _Stdio:
                     self._out.clear()
                     self._taken.set()
                     await self._stdio.send(data)
+                    del data  # an idle exec keeps no copy of its last message
         except (anyio.BrokenResourceError, anyio.ClosedResourceError):
             self.abort()  # the reader sees the end, as of a port reset under a write
 
