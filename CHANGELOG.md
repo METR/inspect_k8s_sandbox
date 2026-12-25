@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix `exec()`, `read_file()` and `write_file()` failing with `tls: internal error` on a
+  node that has just joined the cluster. They are now retried for about 2 minutes, until
+  the node's kubelet serving certificate is approved.
 - Retry `helm install` when a starting Kubernetes API server refuses Helm's release
   record with `not yet ready to handle request`.
 - **BREAKING CHANGE**: A pod that `additionalResources` adds with the release's labels,

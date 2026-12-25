@@ -27,6 +27,7 @@ import anyio.abc
 import inspect_ai.util
 import kubernetes.client.exceptions
 import pytest
+import tenacity
 
 from k8s_sandbox import _helm, _sandbox_environment
 from k8s_sandbox._pod import error, execd, op, snapshot
@@ -3932,6 +3933,59 @@ def execd_starts(
             return 0, b"0" * 64 + b" c\n", b""
 
     monkeypatch.setattr(pod_module, "ExecuteOperation", Execute)
+
+
+async def test_execd_is_started_once_a_new_nodes_certificate_is_approved(
+    daemons: Daemons, cluster: Cluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exec that starts it is refused until then, more than 5 times here."""
+    refusals = 8
+    ran: list[bytes] = []
+
+    def refused() -> None:
+        nonlocal refusals
+        if refusals:
+            refusals -= 1
+            raise kubernetes.client.exceptions.ApiException(
+                status=0,
+                reason="Handshake status 500 Internal Server Error -+-+- error dialing "
+                "backend: remote error: tls: internal error",
+            )
+
+    async def exits(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        while True:
+            kind, call_id, payload = await read_frame(r)
+            if kind == execd.START:
+                ran.append(payload)
+                w.write(frame(execd.EXIT, call_id, b'{"code": 0}'))
+
+    async def start(replace: bool) -> execd.Daemon:
+        await pod._start_execd(replace)
+        return await stand_in._start(replace)
+
+    execd_starts(monkeypatch, refused)
+    await daemons.serve(exits, pod="u")
+    stand_in = daemons.client()
+    pod = pod_module.Pod("p", "ns", None, "default", "u", 0, "raise", execd="true")
+    assert pod._execd is not None
+    pod._execd._start = start
+    sandbox = object.__new__(_sandbox_environment.K8sSandboxEnvironment)
+    sandbox._pod = pod
+    sandbox._config = types.SimpleNamespace(default_user=None)  # type: ignore[assignment]
+    sandbox.release = types.SimpleNamespace(task_name="t")  # type: ignore[assignment]
+    retry = _sandbox_environment._retry
+
+    def retry_at_once(*args: str, **kwargs: str) -> tenacity.AsyncRetrying:
+        retrying = retry(*args, **kwargs)
+        retrying.wait = tenacity.wait_none()
+        return retrying
+
+    monkeypatch.setattr(_sandbox_environment, "_retry", retry_at_once)
+
+    result = await asyncio.wait_for(sandbox.exec(["true"]), 30)
+
+    assert result.success
+    assert (refusals, len(ran)) == (0, 1)
 
 
 async def test_execd_started_in_a_restarted_container_is_refused_in_raise_mode(
