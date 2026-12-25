@@ -158,7 +158,7 @@ the `hostAliases` field in the Pod spec
 
 ## Transient errors are automatically retried
 
-Transient network or infrastructure errors during `exec()`, `read_file()`, and `write_file()` are automatically retried (up to 5 times). These are typically caused by issues such as a node becoming unhealthy, a Pod being rescheduled, or the Kubernetes control plane being overloaded.
+Transient network or infrastructure errors during `exec()`, `read_file()`, and `write_file()` are automatically retried (up to 5 times, or for about 2 minutes while a new node waits for its kubelet serving certificate). These are typically caused by issues such as a node becoming unhealthy, a Pod being rescheduled, or the Kubernetes control plane being overloaded.
 
 Retries cannot guarantee idempotency: an `exec()` whose connection is lost once its
 command was sent is retried, so the command may run a second time. It is not retried if
